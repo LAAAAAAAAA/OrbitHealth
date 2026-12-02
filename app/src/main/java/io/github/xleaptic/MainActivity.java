@@ -14,6 +14,8 @@ import android.graphics.Typeface;
 import android.location.LocationManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
@@ -34,25 +36,26 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import org.json.JSONObject;
 
 public final class MainActivity extends Activity implements RingClient.Listener {
     private static final int BLE_PERMISSION = 10, ENABLE_BT = 11, HEALTH_PERMISSION = 12, LOCATION_SETTINGS = 13;
     private final Map<String, RingClient.Discovery> found = new LinkedHashMap<>();
-    private final ExecutorService storage = Executors.newSingleThreadExecutor();
-    private final ExecutorService network = Executors.newSingleThreadExecutor();
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private SyncRuntime runtime;
+    private ExecutorService storage;
+    private ExecutorService network;
     private Ui ui;
     private RingClient client;
     private RingStore db;
     private SharedPreferences prefs;
     private RingClient.State state = RingClient.State.IDLE;
     private String status = "尚未连接戒指", address = "", deviceName = "", pendingAddress, connectingName;
-    private boolean devicePage, uploading, closing;
+    private boolean devicePage, uploading, closing, visible;
     private int battery = -1, days;
     private LocalDate date = LocalDate.now();
     private DayLog day = new DayLog(date, Collections.emptyList());
-    private DayLog pendingHealth;
+    private LocalDate pendingHealth;
     private String pendingHealthRing;
     private LinearLayout root, content, nav, discoveries;
     private TextView pageTitle;
@@ -68,7 +71,10 @@ public final class MainActivity extends Activity implements RingClient.Listener 
             devicePage = saved.getBoolean("devicePage");
             date = LocalDate.parse(saved.getString("date", LocalDate.now().toString()));
         }
-        db = new RingStore(getApplicationContext());
+        runtime = SyncRuntime.get(this);
+        db = runtime.db;
+        storage = runtime.storage;
+        network = runtime.network;
         ui = new Ui(this);
         client = new RingClient(this, this);
         root = ui.col(); root.setBackgroundColor(Ui.PAPER);
@@ -93,15 +99,30 @@ public final class MainActivity extends Activity implements RingClient.Listener 
         content = ui.col(); ui.pad(content, 16, 6); scroll.addView(content);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         nav = ui.row(); ui.pad(nav, 14, 8); root.addView(nav);
-        setContentView(root); render(false); loadDay();
+        setContentView(root); render(false);
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out); out.putBoolean("devicePage", devicePage); out.putString("date", date.toString());
     }
+    @Override protected void onStart() {
+        super.onStart();
+        visible = true;
+        SyncJobs.reconcile(this, runtime.settings);
+        SyncJobs.requestExports(this, runtime.settings, address);
+        render(false);
+        loadDay();
+    }
+
+    @Override protected void onStop() {
+        visible = false;
+        if (runtime.settings.collects(address) && idleOffscreen()) client.disconnect();
+        super.onStop();
+    }
+
     @Override protected void onDestroy() {
         closing = true; client.close();
-        storage.execute(db::close); storage.shutdown(); network.shutdown();
+        BleSession.releaseForeground(this);
         super.onDestroy();
     }
 
@@ -148,6 +169,10 @@ public final class MainActivity extends Activity implements RingClient.Listener 
     }
 
     private boolean ready() { return state == RingClient.State.READY; }
+
+    private boolean idleOffscreen() {
+        return !visible && (ready() || state == RingClient.State.SCANNING);
+    }
     private void showDevice() {
         LinearLayout card = ui.col(); ui.pad(card, 18, 17); card.setBackground(ui.shape(Ui.FOREST, 18));
         card.addView(ui.text(deviceName.isEmpty() ? "Leaptic 戒指" : deviceName, 23, Ui.WHITE, true));
@@ -172,11 +197,37 @@ public final class MainActivity extends Activity implements RingClient.Listener 
         ui.enable(period, state != RingClient.State.SYNCING); ui.flex(actions, period); ui.gap(actions, 8);
         Button sync = ui.button("开始同步", true, () -> client.sync(days));
         ui.enable(sync, ready()); ui.flex(actions, sync); content.addView(actions);
+        showBackgroundSync();
         ui.section(content, "戒指设置");
         action("监测项目与频率", ready(), false, this::monitorSettings);
         action("让戒指震动", ready(), false, client::findRing);
         action("管理戒指闹钟", ready(), false, () -> io.github.xleaptic.ble.DeviceDialogs.alarms(this, client));
         action("发送文字提醒", ready(), false, () -> io.github.xleaptic.ble.DeviceDialogs.push(this, client));
+    }
+
+    private void showBackgroundSync() {
+        ui.section(content, "后台同步");
+        SyncSettings settings = runtime.settings;
+        if (!settings.collects(address)) content.addView(ui.text("已关闭", 14, Ui.MUTED, false));
+        else {
+            backgroundStatus("采集", 0);
+            if (settings.enabled(address, RingStore.HEALTH)) backgroundStatus("Health Connect", RingStore.HEALTH);
+            if (settings.enabled(address, RingStore.INTERVALS)) backgroundStatus("Intervals.icu", RingStore.INTERVALS);
+        }
+        ui.gap(content, 6);
+        action("后台同步设置", !address.isEmpty(), false,
+                () -> AutoSyncDialog.show(this, ui, runtime, address, () -> render(false)));
+    }
+
+    private void backgroundStatus(String label, int target) {
+        SyncSettings settings = runtime.settings;
+        long at = settings.statusTime(address, target);
+        String stamp = at == 0 ? "" : " · " + Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault())
+                .format(DateTimeFormatter.ofPattern("MM-dd HH:mm"));
+        String detail = settings.status(address, target);
+        if (target == RingStore.INTERVALS && settings.rejectedKey(address))
+            detail = "API key 被拒绝，请重新填写";
+        content.addView(ui.text(label + "  " + detail + stamp, 14, Ui.MUTED, false));
     }
 
     private void action(String name, boolean enabled, boolean primary, Runnable action) {
@@ -269,6 +320,7 @@ public final class MainActivity extends Activity implements RingClient.Listener 
             if (!adapter.isEnabled()) {
                 startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), ENABLE_BT); return;
             }
+            BleSession.claimForeground(this, client::disconnect, this::idleOffscreen);
             if (pendingAddress == null) {
                 boolean locationOff = Build.VERSION.SDK_INT <= 30 && !locationAvailable();
                 boolean scanNearby = Build.VERSION.SDK_INT >= 31 || !locationOff &&
@@ -285,8 +337,8 @@ public final class MainActivity extends Activity implements RingClient.Listener 
                 connectingName = device != null ? device.name : deviceName;
                 client.connect(pendingAddress);
             }
-        } catch (SecurityException e) { error("蓝牙权限已撤销",e); }
-        catch (RuntimeException e) { error("无法使用蓝牙",e); }
+        } catch (SecurityException e) { BleSession.releaseForeground(this); error("蓝牙权限已撤销",e); }
+        catch (RuntimeException e) { BleSession.releaseForeground(this); error("无法使用蓝牙",e); }
     }
     private boolean locationAvailable() {
         LocationManager lm = getSystemService(LocationManager.class);
@@ -313,6 +365,17 @@ public final class MainActivity extends Activity implements RingClient.Listener 
             }
             continueBluetooth();
         } else if (request == HEALTH_PERMISSION && Build.VERSION.SDK_INT >= 34 && pendingHealth != null) writeHealth();
+        else if (request == AutoSyncDialog.HEALTH_PERMISSION && Build.VERSION.SDK_INT >= 34) {
+            for (String permission : HealthExport.permissions(null)) {
+                if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
+                    runtime.settings.status(address, RingStore.HEALTH, "部分或全部写入权限未获授权");
+                    message("Health Connect 只会写入已获授权的类型");
+                    break;
+                }
+            }
+            SyncJobs.requestExports(this, runtime.settings, address);
+            render(false);
+        }
     }
 
     @Override public void onDevice(RingClient.Discovery device) {
@@ -326,10 +389,17 @@ public final class MainActivity extends Activity implements RingClient.Listener 
         if (next == RingClient.State.READY && state == RingClient.State.CONNECTING && pendingAddress != null) {
             address = pendingAddress; deviceName = connectingName;
             prefs.edit().putString("address",address).putString("name",deviceName).apply();
+            SyncJobs.reconcile(this, runtime.settings);
+            SyncJobs.requestExports(this, runtime.settings, address);
             day = new DayLog(date, Collections.emptyList()); loadDay(); found.clear();
         }
-        if (next == RingClient.State.IDLE) battery = -1;
+        if (next == RingClient.State.IDLE) {
+            battery = -1;
+            BleSession.releaseForeground(this);
+        }
         state = next; status = detail;
+        if (next == RingClient.State.READY && !visible)
+            main.post(() -> { if (!closing && idleOffscreen() && runtime.settings.collects(address)) client.disconnect(); });
         if (devicePage) render(false);
     }
     @Override public void onBattery(int percent) { battery = percent; if (devicePage) render(false); }
@@ -337,7 +407,7 @@ public final class MainActivity extends Activity implements RingClient.Listener 
         String ring = address; ZoneId zone = ZoneId.systemDefault();
         storage.execute(() -> {
             try {
-                db.save(ring,samples,zone);
+                runtime.save(this, ring, samples, zone, complete);
                 String result = complete ? "" : "（部分同步）";
                 if (complete || !samples.isEmpty())
                     prefs.edit().putLong("sync."+ring,System.currentTimeMillis()).putString("result."+ring,result).apply();
@@ -352,31 +422,38 @@ public final class MainActivity extends Activity implements RingClient.Listener 
         if (Build.VERSION.SDK_INT < 34) { message("系统健康数据写入需要 Android 14 或更高版本。"); return; }
         List<String> needed = HealthExport.permissions(day);
         if (needed.isEmpty()) { message("当天没有可写入的心率、血氧、分段步数或睡眠记录"); return; }
-        pendingHealth = day; pendingHealthRing = address;
+        pendingHealth = day.date; pendingHealthRing = address;
         List<String> missing = new ArrayList<>();
         for (String p : needed) if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) missing.add(p);
         if (missing.isEmpty()) writeHealth(); else requestPermissions(missing.toArray(new String[0]), HEALTH_PERMISSION);
     }
     private void writeHealth() {
-        try { HealthExport.write(this, pendingHealthRing, pendingHealth, this::message); }
-        catch (RuntimeException e) { error("无法写入 Health Connect",e); }
-        finally { pendingHealth=null; pendingHealthRing=null; }
+        LocalDate requested = pendingHealth;
+        String ring = pendingHealthRing;
+        pendingHealth = null;
+        pendingHealthRing = null;
+        runtime.health.execute(() -> {
+            try {
+                HealthExport.Result result = HealthExport.write(this, ring, db.read(ring, requested),
+                        db.nextHealthVersion(), 0, () -> true);
+                runOnUiThread(() -> message(result.message));
+            } catch (RuntimeException e) { error("无法写入 Health Connect", e); }
+        });
     }
+
     private void intervals() {
         if (uploading) { message("正在上传"); return; }
-        DayLog snapshot = day; String ring = address;
+        LocalDate requested = date;
+        String ring = address;
         storage.execute(() -> {
             try {
-                List<Sample> sleep = snapshot.get(Sample.SLEEP);
-                Double sleepHR = null;
-                if (!sleep.isEmpty()) sleepHR = snapshot.sleepingHeartRate(db.heartDuring(
-                        sleep.get(0).startMillis,sleep.get(sleep.size()-1).endMillis,ring));
-                JSONObject values = Intervals.wellness(snapshot,sleepHR);
-                runOnUiThread(() -> { if (!closing) promptUpload(snapshot.date,values); });
+                JSONObject values = db.wellness(ring, requested);
+                runOnUiThread(() -> { if (!closing) promptUpload(ring, requested, values); });
             } catch (Exception e) { error("生成当天汇总失败",e); }
         });
     }
-    private void promptUpload(LocalDate date, JSONObject values) {
+
+    private void promptUpload(String ring, LocalDate date, JSONObject values) {
         if (values.length()==0) { message("当天没有可上传的汇总指标"); return; }
         LinearLayout p = ui.col(); ui.pad(p,22,8);
         List<String> fields = new ArrayList<>();
@@ -384,10 +461,12 @@ public final class MainActivity extends Activity implements RingClient.Listener 
         if (values.has("hrvSDNN")) fields.add("HRV SDNN");
         if (values.has("sleepSecs")) fields.add("睡眠时长");
         if (values.has("avgSleepingHR")) fields.add("睡眠心率");
-        p.addView(ui.text(date + " 的" + String.join("、",fields) + "将更新到你的 Intervals.icu 账户。",15,Ui.INK,false));
+        p.addView(ui.text("将上传 " + date + " 的可用日汇总（步数、HRV SDNN、睡眠时长、睡眠心率）。当前有 "
+                + String.join("、", fields) + "。", 15, Ui.INK, false));
         EditText key = new EditText(this); key.setSingleLine();
         key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        key.setHint("API key（仅用于本次上传）"); key.setSaveEnabled(false); p.addView(key);
+        key.setHint("API key（仅用于本次上传）"); key.setSaveEnabled(false);
+        key.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO); p.addView(key);
         AlertDialog d = new AlertDialog.Builder(this).setTitle("上传当天汇总").setView(p)
                 .setNegativeButton("取消",null).setPositiveButton("上传",null).create();
         d.show(); d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -397,7 +476,14 @@ public final class MainActivity extends Activity implements RingClient.Listener 
             key.setText(""); d.dismiss(); uploading = true;
             network.execute(() -> {
                 String result;
-                try { Intervals.upload(values,secret); result = "已上传 " + date + " 的汇总"; }
+                try {
+                    JSONObject latest = db.wellness(ring, date);
+                    if (latest.length() == 0) result = "当天没有可上传的汇总指标";
+                    else {
+                        Intervals.upload(latest, secret);
+                        result = "已上传 " + date + " 的汇总";
+                    }
+                }
                 catch (Exception e) { result = "上传失败 · " + e.getMessage(); }
                 String feedback = result;
                 runOnUiThread(() -> { uploading=false; message(feedback); });

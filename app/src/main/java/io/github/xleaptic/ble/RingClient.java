@@ -9,6 +9,7 @@ import java.time.ZonedDateTime;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 import io.github.xleaptic.protocol.DeviceCommands;
@@ -18,7 +19,7 @@ import io.github.xleaptic.protocol.RingProtocol;
 import io.github.xleaptic.protocol.Sample;
 import io.github.xleaptic.protocol.SerialHistory;
 
-/** Foreground client. Public calls and listener callbacks run on the main thread. */
+/** Public calls and listener callbacks run on the main thread. */
 public final class RingClient {
     public enum State { IDLE, SCANNING, CONNECTING, READY, SYNCING }
     public enum Source { CONNECTED, BONDED, ADVERTISEMENT }
@@ -78,6 +79,7 @@ public final class RingClient {
     private ArrayList<Sample> collected;
     private String success;
     private Runnable afterBatch;
+    private BooleanSupplier keepSyncing;
     private long connectionId;
 
     public RingClient(Context context, Listener listener) {
@@ -155,11 +157,17 @@ public final class RingClient {
         failures.clear();
         todayHasSteps = false;
         afterBatch = null;
+        keepSyncing = null;
     }
 
     public void sync(int days) {
+        sync(days, () -> true);
+    }
+
+    public void sync(int days, BooleanSupplier keepSyncing) {
         if (state != State.READY) return;
         if (days < 1 || days > 7) throw new IllegalArgumentException("days must be 1..7");
+        this.keepSyncing = keepSyncing;
         ZonedDateTime now = ZonedDateTime.now();
         LocalDate today = now.toLocalDate();
         collected = new ArrayList<>();
@@ -303,6 +311,10 @@ public final class RingClient {
 
     private void next() {
         main.removeCallbacks(timeout);
+        if (keepSyncing != null && !keepSyncing.getAsBoolean()) {
+            abort("后台采集已关闭");
+            return;
+        }
         active = queue.poll();
         if (active != null && !active.serial && active.packet[0] == 72 && todayHasSteps)
             active = queue.poll();

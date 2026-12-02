@@ -6,6 +6,8 @@
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.health.WRITE_HEART_RATE" />
     <uses-permission android:name="android.permission.health.WRITE_STEPS" />
     <uses-permission android:name="android.permission.health.WRITE_SLEEP" />
@@ -13,6 +15,8 @@
 
     <application android:label="xleaptic" android:icon="@drawable/ic_ring"
         android:theme="@style/AppTheme" android:allowBackup="false" android:usesCleartextTraffic="false">
+        <service android:name=".SyncJob" android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
         <activity android:name=".PrivacyActivity" android:exported="true"
             android:permission="android.permission.START_VIEW_PERMISSION_USAGE">
             <intent-filter>

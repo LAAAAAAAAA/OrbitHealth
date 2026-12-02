@@ -24,6 +24,7 @@ public class DayLogTest {
                 new Sample(Sample.SLEEP, 0, 360_000, 3, day),
                 new Sample(Sample.SLEEP, 300_000, 360_000, 5, day),
                 new Sample(Sample.SLEEP, 360_000, 420_000, 4, day)));
+        assertEquals(Arrays.asList(0L, 300_000L, 360_000L), log.sleepStarts);
         assertEquals(Long.valueOf(360), log.sleepingSeconds());
         assertEquals(Double.valueOf(55), log.sleepingHeartRate(Arrays.asList(
                 new Sample(Sample.HEART_RATE, 1, 1, 50), new Sample(Sample.HEART_RATE, 305_000, 305_000, 95),

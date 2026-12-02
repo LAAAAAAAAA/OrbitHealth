@@ -1,5 +1,7 @@
 package io.github.xleaptic;
 
+import android.net.Network;
+
 import io.github.xleaptic.protocol.Sample;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -25,8 +27,23 @@ final class Intervals {
     }
 
     static void upload(JSONObject values, String apiKey) throws IOException {
+        upload(values, apiKey, (Network) null);
+    }
+
+    static void upload(JSONObject values, String apiKey, Network network) throws IOException {
         URL url = new URL("https://intervals.icu/api/v1/athlete/0/wellness-bulk");
-        HttpsURLConnection conn = (HttpsURLConnection) url.openConnection();
+        upload(values, apiKey, (HttpsURLConnection) (network == null ? url.openConnection() : network.openConnection(url)));
+    }
+
+    static final class HttpStatusException extends IOException {
+        final int status;
+        HttpStatusException(int status) {
+            super("Intervals.icu 返回 HTTP " + status);
+            this.status = status;
+        }
+    }
+
+    static void upload(JSONObject values, String apiKey, HttpsURLConnection conn) throws IOException {
         try {
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(15000);
@@ -40,7 +57,7 @@ final class Intervals {
             conn.setFixedLengthStreamingMode(body.length);
             try (OutputStream stream = conn.getOutputStream()) { stream.write(body); }
             int status = conn.getResponseCode();
-            if (status < 200 || status > 299) throw new IOException("Intervals.icu 返回 HTTP " + status);
+            if (status < 200 || status > 299) throw new HttpStatusException(status);
         } finally {
             conn.disconnect();
         }

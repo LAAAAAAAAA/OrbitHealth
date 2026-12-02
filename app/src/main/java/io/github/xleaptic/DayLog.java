@@ -11,12 +11,14 @@ import java.util.Map;
 /** One ring, one local day. Overnight sleep belongs to the date the wearer woke up. */
 final class DayLog {
     final LocalDate date;
+    final List<Long> sleepStarts = new ArrayList<>();
     private final Map<String, List<Sample>> series = new HashMap<>();
 
     DayLog(LocalDate date, List<Sample> chronological) {
         this.date = date;
         for (Sample s : chronological) {
             List<Sample> list = series.computeIfAbsent(s.metric, key -> new ArrayList<>());
+            if (Sample.SLEEP.equals(s.metric)) sleepStarts.add(s.startMillis);
             if (Sample.SLEEP.equals(s.metric) && !list.isEmpty()) {
                 // Revised device stages may overlap the tail of a previously saved stage.
                 Sample previous = list.get(list.size() - 1);
