@@ -44,3 +44,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 15 项 JVM 测试覆盖命令与分包、校验、时间归属、闹钟、文字推送及日汇总。在 Android API 37 模拟器上，虚拟 BLE 外设经两条 GATT 通道提供了 7 类指标、共 9 条合成样本。再次同步和重启应用后，数据库均为 9 条。系统 Health Connect 接受了心率、步数、血氧和睡眠共 4 条记录。
 
 不同实体戒指和固件的兼容性、实际震动效果仍需实测。Intervals.icu 的接口使用官方增量 wellness 上传方式，当前验证到上传前预览。[Intervals.icu 接口说明](https://forum.intervals.icu/t/intervals-icu-api-integration-cookbook/80090)
+
+## 许可证
+
+xleaptic 采用 [Apache License 2.0](LICENSE)。
