@@ -39,6 +39,12 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 `app/src/main/java/io/github/xleaptic/protocol` 包含命令编码、分页应答和历史数据解码。`ble` 包含 GATT 连接和串行命令队列。应用层使用 SQLite 按戒指、指标和采样时刻合并数据。
 
+## 自动发布
+
+在 `app/build.gradle` 中提高 `versionName`（主版本.次版本.修订号）并递增 `versionCode`，推送到 `main` 后，GitHub Actions 会运行单元测试、构建并验证签名 APK。以 `0.1.1` 为例，成功后会自动创建标签 `v0.1.1`，并将 `xleaptic-0.1.1.apk` 附到对应的 [GitHub Release](https://github.com/uiharuayako/xleaptic/releases)。
+
+首次启用时，在仓库的 **Settings → Secrets and variables → Actions** 中配置 `ANDROID_KEYSTORE_BASE64`（单个私钥的 PKCS#12 签名库文件的 Base64 内容）和 `ANDROID_KEYSTORE_PASSWORD`（签名库与私钥共用的密码）。后续版本沿用同一签名，已安装正式版的用户即可覆盖升级。
+
 ## 移植参考与验证
 
 协议依据 ColorfulCSZ 的 iOS 客户端所描述的服务 UUID、命令字段和健康记录格式独立实现。所查版本没有随仓库提供许可证，本项目的 Android 源码、界面和图标独立编写。[上游参考提交](https://github.com/ColorfulCSZ/leaptic-sync/tree/a0ccb186bc1536e138dbe5eadd77a7161bcf2cfb)

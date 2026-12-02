@@ -1,0 +1,93 @@
+name: Release Android APK
+
+on:
+  push:
+    branches: [main]
+    paths: [app/build.gradle]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      name: ${{ steps.bump.outputs.name }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check for a version bump across the push
+        id: bump
+        shell: python
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          def version(source):
+              name = re.search(r"""^\s*versionName\s*=\s*['"](\d+\.\d+\.\d+)['"]\s*$""", source, re.M)
+              code = re.search(r"^\s*versionCode\s*=\s*(\d+)\s*$", source, re.M)
+              if not name or not code:
+                  raise SystemExit("Expected versionName = 'X.Y.Z' and an integer versionCode in app/build.gradle")
+              return name[1], int(code[1])
+
+          path = "app/build.gradle"
+          before = subprocess.check_output(["git", "show", f"{os.environ['BEFORE']}:{path}"], text=True)
+          old_name, old_code = version(before)
+          name, code = version(Path(path).read_text())
+          if tuple(map(int, name.split("."))) > tuple(map(int, old_name.split("."))):
+              if code <= old_code:
+                  raise SystemExit(f"Increase versionCode above {old_code} to release {name}")
+              with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                  print(f"name={name}", file=output)
+
+  release:
+    needs: version
+    if: needs.version.outputs.name != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.name }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Run unit tests and build the release APK
+        run: ./gradlew :app:testDebugUnitTest :app:assembleRelease
+
+      - name: Sign and verify the APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          : "${KEYSTORE_BASE64:?Set ANDROID_KEYSTORE_BASE64 in repository secrets}"
+          : "${KEYSTORE_PASSWORD:?Set ANDROID_KEYSTORE_PASSWORD in repository secrets}"
+          keystore="$RUNNER_TEMP/release.p12"
+          trap 'rm -f "$keystore"' EXIT
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          apk="xleaptic-$VERSION.apk"
+          "$signer" sign --ks "$keystore" --ks-pass env:KEYSTORE_PASSWORD \
+            --out "$apk" app/build/outputs/apk/release/app-release-unsigned.apk
+          "$signer" verify --verbose "$apk"
+
+      - name: Publish the signed APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$VERSION" "xleaptic-$VERSION.apk" \
+            --target "$GITHUB_SHA" --title "xleaptic $VERSION" --generate-notes
