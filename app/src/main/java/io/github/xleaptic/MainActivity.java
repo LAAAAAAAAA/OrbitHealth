@@ -39,7 +39,7 @@ import org.json.JSONObject;
 
 public final class MainActivity extends Activity implements RingClient.Listener {
     private static final int BLE_PERMISSION = 10, ENABLE_BT = 11, HEALTH_PERMISSION = 12, LOCATION_SETTINGS = 13;
-    private final Map<String, String> found = new LinkedHashMap<>();
+    private final Map<String, RingClient.Discovery> found = new LinkedHashMap<>();
     private final ExecutorService storage = Executors.newSingleThreadExecutor();
     private final ExecutorService network = Executors.newSingleThreadExecutor();
     private Ui ui;
@@ -185,11 +185,34 @@ public final class MainActivity extends Activity implements RingClient.Listener 
     private void renderDevices() {
         if (discoveries == null) return;
         discoveries.removeAllViews();
-        for (Map.Entry<String,String> entry : found.entrySet()) {
-            String mac = entry.getKey(); String label = entry.getValue();
-            Button b = ui.button(label + "\n" + mac, false, () -> beginBluetooth(mac));
-            b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL); discoveries.addView(b); ui.gap(discoveries, 6);
+        for (RingClient.Discovery device : found.values()) showDiscovery(device);
+    }
+    private int priority(RingClient.Discovery device) {
+        if (!device.ringCandidate) return 3;
+        return device.source.ordinal();
+    }
+    private void showDiscovery(RingClient.Discovery device) {
+        if (discoveries == null) return;
+        String detail;
+        switch (device.source) {
+            case CONNECTED: detail = "系统已连接"; break;
+            case BONDED: detail = "已配对"; break;
+            default: detail = device.rssi + " dBm";
         }
+        String label = device.name + "   ·   " + detail + "\n" + device.address;
+        Button row = discoveries.findViewWithTag(device.address);
+        if (row != null) {
+            if (!label.contentEquals(row.getText())) row.setText(label);
+            return;
+        }
+        row = ui.button(label, false, () -> beginBluetooth(device.address));
+        row.setTag(device.address);
+        row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        int index = discoveries.getChildCount();
+        while (index > 0 && priority(found.get(discoveries.getChildAt(index - 1).getTag())) > priority(device)) index--;
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.bottomMargin = ui.dp(6);
+        discoveries.addView(row, index, params);
     }
     private void chooseDays() {
         int[] values = {1,3,7};
@@ -225,8 +248,11 @@ public final class MainActivity extends Activity implements RingClient.Listener 
     }
 
     private String[] blePermissions() {
-        return Build.VERSION.SDK_INT >= 31 ? new String[]{Manifest.permission.BLUETOOTH_SCAN,Manifest.permission.BLUETOOTH_CONNECT}
-                : new String[]{Manifest.permission.ACCESS_FINE_LOCATION};
+        if (Build.VERSION.SDK_INT >= 31) return pendingAddress != null
+                ? new String[]{Manifest.permission.BLUETOOTH_CONNECT}
+                : new String[]{Manifest.permission.BLUETOOTH_SCAN,Manifest.permission.BLUETOOTH_CONNECT};
+        return pendingAddress == null && locationAvailable()
+                ? new String[]{Manifest.permission.ACCESS_FINE_LOCATION} : new String[0];
     }
     private void beginBluetooth(String mac) {
         pendingAddress = mac;
@@ -243,15 +269,20 @@ public final class MainActivity extends Activity implements RingClient.Listener 
             if (!adapter.isEnabled()) {
                 startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), ENABLE_BT); return;
             }
-            if (pendingAddress == null && Build.VERSION.SDK_INT <= 30 && !locationAvailable()) {
-                new AlertDialog.Builder(this).setMessage("此 Android 版本需要打开系统定位才能扫描蓝牙设备。")
-                        .setNegativeButton("取消",null).setPositiveButton("打开定位设置",(d,w) ->
-                                startActivityForResult(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS), LOCATION_SETTINGS)).show();
-                return;
-            }
-            if (pendingAddress == null) { found.clear(); client.scan(); }
-            else {
-                connectingName = names.getOrDefault(pendingAddress, pendingAddress.equals(address) ? deviceName : "Leaptic 戒指");
+            if (pendingAddress == null) {
+                boolean locationOff = Build.VERSION.SDK_INT <= 30 && !locationAvailable();
+                boolean scanNearby = Build.VERSION.SDK_INT >= 31 || !locationOff &&
+                        checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+                found.clear(); renderDevices();
+                client.scan(address, scanNearby);
+                if (locationOff) {
+                    new AlertDialog.Builder(this).setMessage("已检查系统已知戒指。打开定位可继续扫描新的附近设备。")
+                            .setNegativeButton("返回设备列表",null).setPositiveButton("打开定位设置",(d,w) ->
+                                    startActivityForResult(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS), LOCATION_SETTINGS)).show();
+                }
+            } else {
+                RingClient.Discovery device = found.get(pendingAddress);
+                connectingName = device != null ? device.name : deviceName;
                 client.connect(pendingAddress);
             }
         } catch (SecurityException e) { error("蓝牙权限已撤销",e); }
@@ -265,23 +296,31 @@ public final class MainActivity extends Activity implements RingClient.Listener 
     }
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
-        if (request == ENABLE_BT && result == RESULT_OK || request == LOCATION_SETTINGS && locationAvailable()) continueBluetooth();
+        if (request == ENABLE_BT && result == RESULT_OK || request == LOCATION_SETTINGS && locationAvailable())
+            beginBluetooth(pendingAddress);
     }
 
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] grants) {
         super.onRequestPermissionsResult(request, permissions, grants);
         if (request == BLE_PERMISSION) {
             for (String p : blePermissions()) if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) {
+                if (Build.VERSION.SDK_INT <= 30 && pendingAddress == null) {
+                    continueBluetooth();
+                    message("定位权限未开启，仅显示系统已知戒指");
+                    return;
+                }
                 message("扫描和连接需要蓝牙权限。可在系统的应用权限中开启。"); return;
             }
             continueBluetooth();
         } else if (request == HEALTH_PERMISSION && Build.VERSION.SDK_INT >= 34 && pendingHealth != null) writeHealth();
     }
 
-    private final Map<String,String> names = new LinkedHashMap<>();
-    @Override public void onDevice(String mac,String name,int rssi) {
-        names.put(mac,name); String previous = found.put(mac, name + "   ·   " + rssi + " dBm");
-        if (!found.get(mac).equals(previous)) renderDevices();
+    @Override public void onDevice(RingClient.Discovery device) {
+        RingClient.Discovery previous = found.get(device.address);
+        if (previous != null && priority(previous) < priority(device)) return;
+        found.put(device.address, device);
+        if (previous != null && priority(previous) != priority(device)) renderDevices();
+        else showDiscovery(device);
     }
     @Override public void onState(RingClient.State next, String detail) {
         if (next == RingClient.State.READY && state == RingClient.State.CONNECTING && pendingAddress != null) {

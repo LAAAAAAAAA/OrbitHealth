@@ -16,7 +16,9 @@ import android.bluetooth.le.ScanResult;
 import android.content.Context;
 import android.os.Build;
 import android.os.Handler;
+import android.os.ParcelUuid;
 
+import java.util.Locale;
 import java.util.UUID;
 
 /** GATT operations and their callbacks are serialized on the main thread. */
@@ -32,6 +34,7 @@ final class GattLink {
 
     private final Context context;
     private final Handler main;
+    private final BluetoothManager manager;
     private final BluetoothAdapter adapter;
     private final RingClient owner;
     private BluetoothLeScanner scanner;
@@ -47,7 +50,7 @@ final class GattLink {
         this.context = context.getApplicationContext();
         this.main = main;
         this.owner = owner;
-        BluetoothManager manager = context.getSystemService(BluetoothManager.class);
+        manager = context.getSystemService(BluetoothManager.class);
         adapter = manager == null ? null : manager.getAdapter();
     }
 
@@ -75,12 +78,32 @@ final class GattLink {
         if (!adapter.isEnabled()) throw new IllegalStateException("请先开启蓝牙");
     }
 
-    void scan() {
+    private static boolean looksLikeRing(String name) {
+        if (name == null) return false;
+        String n = name.toLowerCase(Locale.ROOT);
+        return n.contains("leaptic") || n.contains("oudmon") || n.contains("ring");
+    }
+
+    private void knownDevice(BluetoothDevice device, RingClient.Source source, String savedAddress) {
+        String name = device.getName();
+        String address = device.getAddress();
+        if (!address.equals(savedAddress) && !looksLikeRing(name)) return;
+        foundDevice = true;
+        owner.found(new RingClient.Discovery(address, name, source, true, null));
+    }
+
+    void scan(String savedAddress, boolean scanNearby) {
         close();
         requireBluetooth();
+        foundDevice = false;
+        // A connected peripheral can stop advertising while Android keeps its GATT link open.
+        for (BluetoothDevice device : manager.getConnectedDevices(BluetoothProfile.GATT))
+            knownDevice(device, RingClient.Source.CONNECTED, savedAddress);
+        for (BluetoothDevice device : adapter.getBondedDevices())
+            knownDevice(device, RingClient.Source.BONDED, savedAddress);
+        if (!scanNearby) return;
         scanner = adapter.getBluetoothLeScanner();
         if (scanner == null) throw new IllegalStateException("无法启动低功耗蓝牙扫描");
-        foundDevice = false;
         scanCallback = new ScanCallback() {
             @Override public void onScanResult(int callbackType, ScanResult result) {
                 main.post(() -> {
@@ -90,8 +113,13 @@ final class GattLink {
                                 : result.getScanRecord().getDeviceName();
                         if (name == null) name = result.getDevice().getName();
                         foundDevice = true;
-                        owner.found(result.getDevice().getAddress(), name == null ? "未命名设备" : name,
-                                result.getRssi());
+                        String address = result.getDevice().getAddress();
+                        boolean ring = address.equals(savedAddress) || looksLikeRing(name);
+                        if (result.getScanRecord() != null && result.getScanRecord().getServiceUuids() != null) {
+                            ring |= result.getScanRecord().getServiceUuids().contains(new ParcelUuid(COMMAND_SERVICE));
+                        }
+                        owner.found(new RingClient.Discovery(address, name, RingClient.Source.ADVERTISEMENT,
+                                ring, result.getRssi()));
                     } catch (SecurityException ex) {
                         fail("需要蓝牙权限");
                     }

@@ -21,10 +21,26 @@ import io.github.xleaptic.protocol.SerialHistory;
 /** Foreground client. Public calls and listener callbacks run on the main thread. */
 public final class RingClient {
     public enum State { IDLE, SCANNING, CONNECTING, READY, SYNCING }
+    public enum Source { CONNECTED, BONDED, ADVERTISEMENT }
+
+    public static final class Discovery {
+        public final String address, name;
+        public final Source source;
+        public final boolean ringCandidate;
+        public final Integer rssi;
+
+        Discovery(String address, String name, Source source, boolean ringCandidate, Integer rssi) {
+            this.address = address;
+            this.name = name == null || name.isEmpty() ? "未命名设备" : name;
+            this.source = source;
+            this.ringCandidate = ringCandidate;
+            this.rssi = rssi;
+        }
+    }
 
     public interface Listener {
         void onState(State state, String detail);
-        void onDevice(String address, String name, int rssi);
+        void onDevice(Discovery device);
         void onBattery(int percent);
         void onSyncResult(List<Sample> samples, boolean complete, String detail);
     }
@@ -74,11 +90,12 @@ public final class RingClient {
         listener.onState(next, detail);
     }
 
-    public void scan() {
+    public void scan(String savedAddress, boolean scanNearby) {
         if (state == State.SYNCING) return;
         try {
-            link.scan();
-            status(State.SCANNING, "正在扫描附近设备");
+            link.scan(savedAddress, scanNearby);
+            if (scanNearby) status(State.SCANNING, "正在扫描附近设备");
+            else status(State.IDLE, "已检查系统已连接和已配对的戒指");
         } catch (SecurityException ex) {
             abort("请允许蓝牙扫描和连接权限");
         } catch (IllegalStateException ex) {
@@ -108,8 +125,8 @@ public final class RingClient {
         disconnect();
     }
 
-    void found(String address, String name, int rssi) {
-        listener.onDevice(address, name, rssi);
+    void found(Discovery device) {
+        listener.onDevice(device);
     }
 
     void ready() {
