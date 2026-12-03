@@ -94,15 +94,18 @@ final class GesturePanel {
         permissionButton = ui.button("", false,
                 () -> activity.startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
         updatePermission(); form.addView(permissionButton);
-        form.addView(ui.text("跨应用打开应用、点按、滑屏和快门需要在系统中启用「戒指跨应用控制」。"
-                + "只使用窗口位置和应用包名核对触控目标。", 14, Ui.MUTED, false));
+        form.addView(ui.text("跨应用打开应用、点按、滑屏和快门需要在系统中启用「"
+                + activity.getString(R.string.ring_control_label)
+                + "」。只使用窗口位置和应用包名核对触控目标。", 14, Ui.MUTED, false));
         ui.gap(form, 12);
-        preview = ui.text("在此页做手势可测试识别。关闭后执行所选动作。", 14, Ui.MUTED, false);
+        form.addView(ui.text("此页用于预览手势。关闭预览或切到目标应用后，再做手势即可执行绑定的动作。",
+                14, Ui.MUTED, false));
+        preview = ui.text("等待戒指手势…", 14, Ui.MUTED, false);
         form.addView(preview); ui.gap(form, 8);
         rows = ui.col(); form.addView(rows); renderRows();
         ScrollView scroll = new ScrollView(activity); scroll.addView(form);
         panel = new AlertDialog.Builder(activity).setTitle("手势与动作").setView(scroll)
-                .setPositiveButton("关闭", null).show();
+                .setPositiveButton("关闭预览", null).show();
         panel.setOnDismissListener(dialog -> { if (generation == token) ring.clearPendingGestures(); });
         ring.readGestureMode(mode -> {
             if (!visible(token)) return;

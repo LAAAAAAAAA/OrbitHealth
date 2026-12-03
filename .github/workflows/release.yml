@@ -90,4 +90,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "v$VERSION" "xleaptic-$VERSION.apk" \
-            --target "$GITHUB_SHA" --title "xleaptic $VERSION" --generate-notes
+            --target "$GITHUB_SHA" --title "xLeaptic $VERSION" --generate-notes

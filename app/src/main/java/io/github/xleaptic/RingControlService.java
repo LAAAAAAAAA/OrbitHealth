@@ -73,7 +73,7 @@ public final class RingControlService extends AccessibilityService {
         path.moveTo(startX, startY);
         boolean tap = startX == endX && startY == endY;
         if (!tap) path.lineTo(endX, endY);
-        GestureDescription.StrokeDescription stroke = new GestureDescription.StrokeDescription(path, 0, tap ? 65 : 320);
+        GestureDescription.StrokeDescription stroke = new GestureDescription.StrokeDescription(path, 0, tap ? 65 : 150);
         if (!dispatchGesture(new GestureDescription.Builder().addStroke(stroke).build(), null, null)) {
             Toast.makeText(this, "系统未接受戒指触控", Toast.LENGTH_SHORT).show();
         }

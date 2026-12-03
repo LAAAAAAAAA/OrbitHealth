@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.Locale;
 import java.util.function.Predicate;
 
+import io.github.xleaptic.R;
 import io.github.xleaptic.alarm.PhoneAlarms;
 import io.github.xleaptic.protocol.AlarmTable;
 import io.github.xleaptic.protocol.DeviceCommands.Alarm;
@@ -164,7 +165,7 @@ public final class DeviceDialogs {
         }
         if (alarm.enabled && !PhoneAlarms.canSchedule(activity) && Build.VERSION.SDK_INT >= 31) {
             new AlertDialog.Builder(activity).setTitle("允许闹钟和提醒")
-                    .setMessage("在系统设置中允许 xleaptic 设置精确闹钟，返回后点保存。")
+                    .setMessage("在系统设置中允许 " + activity.getString(R.string.app_name) + " 设置精确闹钟，返回后点保存。")
                     .setPositiveButton("打开设置",(d,w) -> activity.startActivity(new Intent(
                             Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,Uri.parse("package:" + activity.getPackageName()))))
                     .setNegativeButton("取消",null).show();

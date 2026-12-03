@@ -156,9 +156,9 @@ final class RingSession implements RingClient.Listener {
 
     @Override public void onGesture(Gesture gesture) {
         if (state != RingClient.State.READY && state != RingClient.State.SYNCING) return;
-        if (ui != null && ui.previewGesture(address, gesture)) return;
-        if (changingMode || !GestureActions.enabled(gestures, address)) return;
         MainActivity foreground = ui != null && ui.handlesForegroundGestures() ? ui : null;
+        if (foreground != null && foreground.previewGesture(address, gesture)) return;
+        if (changingMode || !GestureActions.enabled(gestures, address)) return;
         GestureActions.run(context, client, state == RingClient.State.READY, control, foreground, address, gesture);
     }
 

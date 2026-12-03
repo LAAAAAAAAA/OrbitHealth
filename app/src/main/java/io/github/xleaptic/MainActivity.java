@@ -100,7 +100,7 @@ public final class MainActivity extends Activity {
                         android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
         LinearLayout heading = ui.row(); ui.pad(heading, 20, 12);
         pageTitle = ui.text("", 28, Ui.INK, true); ui.flex(heading, pageTitle);
-        TextView brand = ui.text("xleaptic", 17, Ui.GREEN, true);
+        TextView brand = ui.text(getString(R.string.app_name), 17, Ui.GREEN, true);
         brand.setTypeface(Typeface.create("sans-serif", Typeface.BOLD_ITALIC)); heading.addView(brand);
         root.addView(heading);
         scroll = new ScrollView(this); scroll.setFillViewport(true);

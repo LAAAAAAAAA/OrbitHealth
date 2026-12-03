@@ -1,4 +1,4 @@
 <resources>
-    <string name="ring_control_label">戒指跨应用控制</string>
+    <string name="ring_control_label">xLeaptic Service</string>
     <string name="ring_control_description">让已连接的戒指在其他应用内打开应用、点按、滑屏或触发相机快门。只检查当前窗口位置和应用包名来确定触控目标。</string>
 </resources>

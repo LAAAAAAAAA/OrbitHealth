@@ -69,7 +69,9 @@ final class GestureActions {
                 case LAUNCH:
                     boolean canLaunchFromUi = foreground != null && foreground.hasWindowFocus();
                     if (!canLaunchFromUi && service == null) {
-                        Toast.makeText(context, "请返回 xleaptic 或开启戒指跨应用控制", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(context, "请返回 " + context.getString(R.string.app_name)
+                                        + " 或开启 " + context.getString(R.string.ring_control_label),
+                                Toast.LENGTH_SHORT).show();
                         break;
                     }
                     Intent launch = arg == null ? null : context.getPackageManager().getLaunchIntentForPackage(arg);
@@ -83,7 +85,8 @@ final class GestureActions {
                     break;
                 case SHUTTER: case TAP: case SWIPE_UP: case SWIPE_DOWN: case SWIPE_LEFT: case SWIPE_RIGHT:
                     if (service != null) service.touch(selected, arg, prefs.getInt(key + ".x", 50), prefs.getInt(key + ".y", 50));
-                    else if (foreground != null) Toast.makeText(context, "请先在手势设置中开启戒指跨应用控制",
+                    else if (foreground != null) Toast.makeText(context,
+                            "请先在系统设置中开启 " + context.getString(R.string.ring_control_label),
                             Toast.LENGTH_SHORT).show();
                     break;
             }
