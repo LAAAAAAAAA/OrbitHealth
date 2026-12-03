@@ -48,12 +48,7 @@ public final class SyncJob extends JobService {
                 runtime.settings.status(ring, 0, "缺少蓝牙连接权限");
                 return false;
             }
-            Capture capture = new Capture(params, ring);
-            if (!BleSession.claimBackground(capture.preempt)) {
-                runtime.settings.status(ring, 0, "前台正在使用戒指，将在以后重试");
-                return false;
-            }
-            run = capture;
+            run = new Capture(params, ring);
         } else {
             int target = params.getJobId() == SyncJobs.HEALTH ? RingStore.HEALTH : RingStore.INTERVALS;
             if (!runtime.settings.enabled(ring, target)) return false;
@@ -102,7 +97,7 @@ public final class SyncJob extends JobService {
         private final Runnable timeout = () -> end("后台采集超时");
         private final Runnable preempt = () -> end("已让出连接给前台");
         private RingClient client;
-        private boolean reading, completed;
+        private boolean reading, completed, usingGestureConnection;
         private String stopping;
         private ZoneId zone = ZoneId.systemDefault();
 
@@ -114,7 +109,19 @@ public final class SyncJob extends JobService {
                 end("后台采集已关闭");
                 return;
             }
+            RingSession session = RingSession.get(SyncJob.this);
+            usingGestureConnection = session.canReuseForBackground(ring);
+            if (!usingGestureConnection && !BleSession.claimBackground(preempt)) {
+                completed = true;
+                runtime.settings.status(ring, 0, "正在使用戒指，将在以后重试");
+                finish(false);
+                return;
+            }
             main.postDelayed(timeout, CAPTURE_TIMEOUT);
+            if (usingGestureConnection) {
+                session.syncForBackground(daysToRead(), this::canContinue, this);
+                return;
+            }
             try {
                 client = new RingClient(getApplicationContext(), this);
                 client.connect(ring);
@@ -130,17 +137,24 @@ public final class SyncJob extends JobService {
                     end("后台采集已关闭");
                     return;
                 }
-                reading = true;
-                zone = ZoneId.systemDefault();
-                LocalDate today = LocalDate.now(zone);
-                long last = runtime.settings.lastComplete(ring);
-                int days = last == 0 ? 2 : (int) Math.min(7, Math.max(2, 1 + ChronoUnit.DAYS.between(
-                        Instant.ofEpochMilli(last).atZone(zone).toLocalDate(), today)));
-                client.sync(days, () -> !stopped && runtime.settings.collects(ring));
+                client.sync(daysToRead(), this::canContinue);
             } else if (state == RingClient.State.IDLE && !reading) {
                 // When reading, the partial onSyncResult follows IDLE synchronously.
                 complete(Collections.emptyList(), false, detail);
             }
+        }
+
+        private int daysToRead() {
+            reading = true;
+            zone = ZoneId.systemDefault();
+            LocalDate today = LocalDate.now(zone);
+            long last = runtime.settings.lastComplete(ring);
+            return last == 0 ? 2 : (int) Math.min(7, Math.max(2, 1 + ChronoUnit.DAYS.between(
+                    Instant.ofEpochMilli(last).atZone(zone).toLocalDate(), today)));
+        }
+
+        private boolean canContinue() {
+            return !stopped && stopping == null && runtime.settings.collects(ring);
         }
 
         @Override public void onDevice(RingClient.Discovery device) {}
@@ -156,8 +170,9 @@ public final class SyncJob extends JobService {
         }
 
         private void end(String reason) {
-            if (completed) return;
+            if (completed || stopping != null) return;
             stopping = reason;
+            if (usingGestureConnection) return; // Let the in-flight request finish before stopping the shared batch.
             if (client != null) client.close();
             if (!completed) complete(Collections.emptyList(), false, reason);
         }

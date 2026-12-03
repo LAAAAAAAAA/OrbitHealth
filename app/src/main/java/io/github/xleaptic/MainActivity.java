@@ -14,8 +14,6 @@ import android.graphics.Typeface;
 import android.location.LocationManager;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
@@ -25,33 +23,39 @@ import android.view.WindowManager;
 import android.widget.*;
 
 import io.github.xleaptic.ble.RingClient;
-import io.github.xleaptic.protocol.Sample;
+import io.github.xleaptic.protocol.Gesture;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import org.json.JSONObject;
 
-public final class MainActivity extends Activity implements RingClient.Listener {
+public final class MainActivity extends Activity {
     private static final int BLE_PERMISSION = 10, ENABLE_BT = 11, HEALTH_PERMISSION = 12, LOCATION_SETTINGS = 13;
     private final Map<String, RingClient.Discovery> found = new LinkedHashMap<>();
-    private final Handler main = new Handler(Looper.getMainLooper());
     private SyncRuntime runtime;
     private ExecutorService storage;
     private ExecutorService network;
+    private static final Comparator<RingClient.Discovery> DISCOVERY_ORDER = Comparator
+            .comparing((RingClient.Discovery d) -> !d.connectable)
+            .thenComparing(d -> d.match).thenComparing(d -> d.source);
+    private boolean showOtherDevices;
     private Ui ui;
+    private RingSession session;
     private RingClient client;
+    private GesturePanel gestures;
     private RingStore db;
     private SharedPreferences prefs;
     private RingClient.State state = RingClient.State.IDLE;
-    private String status = "尚未连接戒指", address = "", deviceName = "", pendingAddress, connectingName;
-    private boolean devicePage, uploading, closing, visible;
+    private String status = "尚未连接戒指", address = "", deviceName = "", pendingAddress;
+    private boolean devicePage, uploading, closing, awaitingBluetoothResult, resumed, visible;
     private int battery = -1, days;
     private LocalDate date = LocalDate.now();
     private DayLog day = new DayLog(date, Collections.emptyList());
@@ -70,13 +74,17 @@ public final class MainActivity extends Activity implements RingClient.Listener 
         if (saved != null) {
             devicePage = saved.getBoolean("devicePage");
             date = LocalDate.parse(saved.getString("date", LocalDate.now().toString()));
+            awaitingBluetoothResult = saved.getBoolean("awaitingBluetoothResult");
+            pendingAddress = saved.getString("pendingAddress");
         }
         runtime = SyncRuntime.get(this);
         db = runtime.db;
         storage = runtime.storage;
         network = runtime.network;
         ui = new Ui(this);
-        client = new RingClient(this, this);
+        session = RingSession.get(this);
+        client = session.client;
+        gestures = new GesturePanel(this, session, () -> address, this::ready);
         root = ui.col(); root.setBackgroundColor(Ui.PAPER);
         if (Build.VERSION.SDK_INT >= 35) {
             root.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -99,30 +107,45 @@ public final class MainActivity extends Activity implements RingClient.Listener 
         content = ui.col(); ui.pad(content, 16, 6); scroll.addView(content);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         nav = ui.row(); ui.pad(nav, 14, 8); root.addView(nav);
-        setContentView(root); render(false);
+        setContentView(root);
+        session.attach(this);
+        render(false);
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out); out.putBoolean("devicePage", devicePage); out.putString("date", date.toString());
+        out.putBoolean("awaitingBluetoothResult", awaitingBluetoothResult);
+        if (awaitingBluetoothResult) out.putString("pendingAddress", pendingAddress);
     }
     @Override protected void onStart() {
         super.onStart();
         visible = true;
         SyncJobs.reconcile(this, runtime.settings);
         SyncJobs.requestExports(this, runtime.settings, address);
+        if (!address.isEmpty() && state == RingClient.State.IDLE && !awaitingBluetoothResult)
+            connectTo(address);
         render(false);
         loadDay();
     }
-
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        updateGesturePermission();
+    }
+    @Override protected void onPause() {
+        resumed = false;
+        super.onPause();
+    }
     @Override protected void onStop() {
         visible = false;
-        if (runtime.settings.collects(address) && idleOffscreen()) client.disconnect();
+        session.releaseIdleConnection();
         super.onStop();
     }
 
     @Override protected void onDestroy() {
-        closing = true; client.close();
-        BleSession.releaseForeground(this);
+        closing = true;
+        gestures.close();
+        session.detach(this);
         super.onDestroy();
     }
 
@@ -170,9 +193,6 @@ public final class MainActivity extends Activity implements RingClient.Listener 
 
     private boolean ready() { return state == RingClient.State.READY; }
 
-    private boolean idleOffscreen() {
-        return !visible && (ready() || state == RingClient.State.SCANNING);
-    }
     private void showDevice() {
         LinearLayout card = ui.col(); ui.pad(card, 18, 17); card.setBackground(ui.shape(Ui.FOREST, 18));
         card.addView(ui.text(deviceName.isEmpty() ? "Leaptic 戒指" : deviceName, 23, Ui.WHITE, true));
@@ -200,9 +220,10 @@ public final class MainActivity extends Activity implements RingClient.Listener 
         showBackgroundSync();
         ui.section(content, "戒指设置");
         action("监测项目与频率", ready(), false, this::monitorSettings);
+        action("手势与动作", ready(), false, () -> gestures.open());
         action("让戒指震动", ready(), false, client::findRing);
-        action("管理戒指闹钟", ready(), false, () -> io.github.xleaptic.ble.DeviceDialogs.alarms(this, client));
-        action("发送文字提醒", ready(), false, () -> io.github.xleaptic.ble.DeviceDialogs.push(this, client));
+        action("管理闹钟", !address.isEmpty() && state != RingClient.State.SYNCING, false,
+                () -> io.github.xleaptic.ble.DeviceDialogs.alarms(this, client, address));
     }
 
     private void showBackgroundSync() {
@@ -236,34 +257,52 @@ public final class MainActivity extends Activity implements RingClient.Listener 
     private void renderDevices() {
         if (discoveries == null) return;
         discoveries.removeAllViews();
-        for (RingClient.Discovery device : found.values()) showDiscovery(device);
+        if (found.isEmpty()) { showOtherDevices = false; return; }
+        List<RingClient.Discovery> devices = new ArrayList<>(found.values());
+        devices.sort(DISCOVERY_ORDER);
+        int others = 0;
+        for (RingClient.Discovery device : devices) {
+            if (device.match == RingClient.Match.UNKNOWN) others++;
+            else showDiscovery(device);
+        }
+        if (others == 0) return;
+        Button toggle = ui.button((showOtherDevices ? "收起" : "展开") + "其他蓝牙设备（" + others + "）",
+                false, () -> { showOtherDevices = !showOtherDevices; renderDevices(); });
+        discoveries.addView(toggle);
+        if (showOtherDevices) {
+            ui.gap(discoveries, 6);
+            for (RingClient.Discovery device : devices)
+                if (device.match == RingClient.Match.UNKNOWN) showDiscovery(device);
+        }
     }
-    private int priority(RingClient.Discovery device) {
-        if (!device.ringCandidate) return 3;
-        return device.source.ordinal();
-    }
-    private void showDiscovery(RingClient.Discovery device) {
-        if (discoveries == null) return;
+    private String discoveryLabel(RingClient.Discovery device) {
+        String title;
+        switch (device.match) {
+            case LAST_USED: title = "上次使用的戒指"; break;
+            case COMMAND_SERVICE: title = "匹配戒指服务"; break;
+            case NAME: title = "疑似戒指"; break;
+            default: title = device.name.isEmpty() ? "未命名设备" : device.name;
+        }
+        String name = device.name.isEmpty() && device.match == RingClient.Match.LAST_USED ? deviceName : device.name;
+        if (device.match != RingClient.Match.UNKNOWN && !name.isEmpty()) title += " · " + name;
         String detail;
         switch (device.source) {
             case CONNECTED: detail = "系统已连接"; break;
             case BONDED: detail = "已配对"; break;
             default: detail = device.rssi + " dBm";
         }
-        String label = device.name + "   ·   " + detail + "\n" + device.address;
-        Button row = discoveries.findViewWithTag(device.address);
-        if (row != null) {
-            if (!label.contentEquals(row.getText())) row.setText(label);
-            return;
-        }
-        row = ui.button(label, false, () -> beginBluetooth(device.address));
+        if (!device.connectable) detail += " · 广播不可连接";
+        return title + "\n" + device.address + " · " + detail;
+    }
+    private void showDiscovery(RingClient.Discovery device) {
+        Button row = ui.button(discoveryLabel(device), device.connectable && device.match != RingClient.Match.UNKNOWN,
+                () -> beginBluetooth(device.address));
+        ui.enable(row, device.connectable);
         row.setTag(device.address);
         row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        int index = discoveries.getChildCount();
-        while (index > 0 && priority(found.get(discoveries.getChildAt(index - 1).getTag())) > priority(device)) index--;
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.bottomMargin = ui.dp(6);
-        discoveries.addView(row, index, params);
+        discoveries.addView(row, params);
     }
     private void chooseDays() {
         int[] values = {1,3,7};
@@ -272,30 +311,7 @@ public final class MainActivity extends Activity implements RingClient.Listener 
         }).show();
     }
     private void monitorSettings() {
-        LinearLayout p = ui.col(); ui.pad(p, 22, 6);
-        String[] labels = {"心率","心率变异性","血氧","压力","温度"};
-        String prefix = "monitor." + address + ".";
-        CheckBox[] flags = new CheckBox[labels.length];
-        for (int i=0; i<flags.length; i++) {
-            flags[i]=new CheckBox(this); flags[i].setText(labels[i]); flags[i].setChecked(prefs.getBoolean(prefix+i,true));
-            p.addView(flags[i]);
-        }
-        int[] options = {1,5,10,30,60};
-        p.addView(ui.text("心率采集间隔", 14, Ui.MUTED, false));
-        Spinner interval = new Spinner(this);
-        interval.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
-                new String[]{"1 分钟","5 分钟","10 分钟","30 分钟","60 分钟"}));
-        interval.setSelection(prefs.getInt(prefix+"interval",1)); p.addView(interval);
-        new AlertDialog.Builder(this).setTitle("配置戒指监测").setView(p).setNegativeButton("取消",null)
-                .setPositiveButton("应用到戒指",(d,w) -> {
-                    if (!ready()) { message("戒指已断开"); return; }
-                    int index = interval.getSelectedItemPosition();
-                    SharedPreferences.Editor edit = prefs.edit().putInt(prefix+"interval",index);
-                    for (int i=0;i<flags.length;i++) edit.putBoolean(prefix+i,flags[i].isChecked());
-                    edit.apply();
-                    client.applySettings(flags[0].isChecked(),options[index],flags[1].isChecked(),flags[2].isChecked(),
-                            flags[3].isChecked(),flags[4].isChecked());
-                }).show();
+        io.github.xleaptic.ble.MonitoringDialog.show(this, client);
     }
 
     private String[] blePermissions() {
@@ -308,9 +324,18 @@ public final class MainActivity extends Activity implements RingClient.Listener 
     private void beginBluetooth(String mac) {
         pendingAddress = mac;
         for (String permission : blePermissions()) if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(blePermissions(), BLE_PERMISSION); return;
+            requestPermissions(blePermissions(), BLE_PERMISSION);
+            awaitingBluetoothResult = true;
+            return;
         }
         continueBluetooth();
+    }
+    private void connectTo(String mac) {
+        pendingAddress = mac;
+        RingClient.Discovery device = found.get(mac);
+        String connectingName = mac.equals(address) ? deviceName : "";
+        if (device != null && !device.name.isEmpty()) connectingName = device.name;
+        session.connect(mac, connectingName);
     }
     private void continueBluetooth() {
         BluetoothManager bt = getSystemService(BluetoothManager.class);
@@ -318,27 +343,28 @@ public final class MainActivity extends Activity implements RingClient.Listener 
         if (adapter == null) { message("此设备没有蓝牙适配器"); return; }
         try {
             if (!adapter.isEnabled()) {
-                startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), ENABLE_BT); return;
+                startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), ENABLE_BT);
+                awaitingBluetoothResult = true;
+                return;
             }
-            BleSession.claimForeground(this, client::disconnect, this::idleOffscreen);
             if (pendingAddress == null) {
                 boolean locationOff = Build.VERSION.SDK_INT <= 30 && !locationAvailable();
                 boolean scanNearby = Build.VERSION.SDK_INT >= 31 || !locationOff &&
                         checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
                 found.clear(); renderDevices();
-                client.scan(address, scanNearby);
+                session.scan(scanNearby);
                 if (locationOff) {
                     new AlertDialog.Builder(this).setMessage("已检查系统已知戒指。打开定位可继续扫描新的附近设备。")
-                            .setNegativeButton("返回设备列表",null).setPositiveButton("打开定位设置",(d,w) ->
-                                    startActivityForResult(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS), LOCATION_SETTINGS)).show();
+                            .setNegativeButton("返回设备列表",null).setPositiveButton("打开定位设置",(d,w) -> {
+                                startActivityForResult(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS), LOCATION_SETTINGS);
+                                awaitingBluetoothResult = true;
+                            }).show();
                 }
             } else {
-                RingClient.Discovery device = found.get(pendingAddress);
-                connectingName = device != null ? device.name : deviceName;
-                client.connect(pendingAddress);
+                connectTo(pendingAddress);
             }
-        } catch (SecurityException e) { BleSession.releaseForeground(this); error("蓝牙权限已撤销",e); }
-        catch (RuntimeException e) { BleSession.releaseForeground(this); error("无法使用蓝牙",e); }
+        } catch (SecurityException e) { error("蓝牙权限已撤销",e); }
+        catch (RuntimeException e) { error("无法使用蓝牙",e); }
     }
     private boolean locationAvailable() {
         LocationManager lm = getSystemService(LocationManager.class);
@@ -348,6 +374,7 @@ public final class MainActivity extends Activity implements RingClient.Listener 
     }
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
+        if (request == ENABLE_BT || request == LOCATION_SETTINGS) awaitingBluetoothResult = false;
         if (request == ENABLE_BT && result == RESULT_OK || request == LOCATION_SETTINGS && locationAvailable())
             beginBluetooth(pendingAddress);
     }
@@ -355,6 +382,7 @@ public final class MainActivity extends Activity implements RingClient.Listener 
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] grants) {
         super.onRequestPermissionsResult(request, permissions, grants);
         if (request == BLE_PERMISSION) {
+            awaitingBluetoothResult = false;
             for (String p : blePermissions()) if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) {
                 if (Build.VERSION.SDK_INT <= 30 && pendingAddress == null) {
                     continueBluetooth();
@@ -378,45 +406,43 @@ public final class MainActivity extends Activity implements RingClient.Listener 
         }
     }
 
-    @Override public void onDevice(RingClient.Discovery device) {
+    void onDevice(RingClient.Discovery device) {
         RingClient.Discovery previous = found.get(device.address);
-        if (previous != null && priority(previous) < priority(device)) return;
+        if (previous != null) device = previous.merge(device);
         found.put(device.address, device);
-        if (previous != null && priority(previous) != priority(device)) renderDevices();
-        else showDiscovery(device);
+        if (discoveries == null) return;
+        if (previous == null || DISCOVERY_ORDER.compare(previous, device) != 0) {
+            renderDevices();
+        } else {
+            Button row = discoveries.findViewWithTag(device.address);
+            if (row != null) {
+                String label = discoveryLabel(device);
+                if (!label.contentEquals(row.getText())) row.setText(label);
+            }
+        }
     }
-    @Override public void onState(RingClient.State next, String detail) {
-        if (next == RingClient.State.READY && state == RingClient.State.CONNECTING && pendingAddress != null) {
-            address = pendingAddress; deviceName = connectingName;
-            prefs.edit().putString("address",address).putString("name",deviceName).apply();
-            SyncJobs.reconcile(this, runtime.settings);
-            SyncJobs.requestExports(this, runtime.settings, address);
+    void onState(RingClient.State next, String detail) {
+        String connectedRing = prefs.getString("address", "");
+        if (!connectedRing.equals(address) || next == RingClient.State.READY && state == RingClient.State.CONNECTING) {
+            address = connectedRing;
+            deviceName = prefs.getString("name", "");
             day = new DayLog(date, Collections.emptyList()); loadDay(); found.clear();
         }
-        if (next == RingClient.State.IDLE) {
-            battery = -1;
-            BleSession.releaseForeground(this);
-        }
+        if (next == RingClient.State.IDLE) battery = -1;
         state = next; status = detail;
-        if (next == RingClient.State.READY && !visible)
-            main.post(() -> { if (!closing && idleOffscreen() && runtime.settings.collects(address)) client.disconnect(); });
         if (devicePage) render(false);
     }
-    @Override public void onBattery(int percent) { battery = percent; if (devicePage) render(false); }
-    @Override public void onSyncResult(List<Sample> samples, boolean complete, String detail) {
-        String ring = address; ZoneId zone = ZoneId.systemDefault();
-        storage.execute(() -> {
-            try {
-                runtime.save(this, ring, samples, zone, complete);
-                String result = complete ? "" : "（部分同步）";
-                if (complete || !samples.isEmpty())
-                    prefs.edit().putLong("sync."+ring,System.currentTimeMillis()).putString("result."+ring,result).apply();
-                runOnUiThread(() -> {
-                    if (!closing && ring.equals(address)) { status = detail; render(false); loadDay(); }
-                });
-            } catch (RuntimeException e) { error("保存戒指数据失败",e); }
-        });
+    void onBattery(int percent) { battery = percent; if (devicePage) render(false); }
+    boolean isVisible() { return visible; }
+    boolean handlesForegroundGestures() { return resumed && !isFinishing(); }
+    boolean previewGesture(String ring, Gesture gesture) { return gestures.preview(ring, gesture); }
+    void updateGesturePermission() { gestures.updatePermission(); }
+    void onSyncSaved(String detail) {
+        status = detail;
+        render(false);
+        loadDay();
     }
+    void onSyncSaveError(Exception e) { error("保存戒指数据失败", e); }
 
     private void health() {
         if (Build.VERSION.SDK_INT < 34) { message("系统健康数据写入需要 Android 14 或更高版本。"); return; }

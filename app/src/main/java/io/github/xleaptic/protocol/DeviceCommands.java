@@ -1,9 +1,5 @@
 package io.github.xleaptic.protocol;
 
-import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.List;
-
 public final class DeviceCommands {
     private DeviceCommands() {}
 
@@ -16,7 +12,7 @@ public final class DeviceCommands {
         public final int weekMask;
 
         public Alarm(int index, boolean enabled, int hour, int minute, int weekMask) {
-            checkSlot(index);
+            if (index < 0 || index > 254) throw new IllegalArgumentException("闹钟编号超出范围");
             if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || (weekMask & ~127) != 0)
                 throw new IllegalArgumentException("闹钟时间或重复日期无效");
             this.index = index;
@@ -60,6 +56,7 @@ public final class DeviceCommands {
     }
 
     public static byte[] saveAlarm(Alarm alarm) {
+        checkSlot(alarm.index);
         int[] payload = new int[11];
         payload[0] = alarm.index;
         payload[1] = alarm.enabled ? 1 : 0;
@@ -67,24 +64,5 @@ public final class DeviceCommands {
         payload[3] = RingProtocol.bcd(alarm.minute);
         for (int i = 0; i < 7; i++) payload[4 + i] = (alarm.weekMask >> i) & 1;
         return RingProtocol.command(35, payload);
-    }
-
-    /** The receiver concatenates chunks before decoding UTF-8. */
-    public static List<byte[]> pushText(String text) {
-        if (text == null || text.trim().isEmpty()) throw new IllegalArgumentException("请输入消息");
-        byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
-        if (utf8.length > 66) throw new IllegalArgumentException("消息最多 66 个 UTF-8 字节");
-        int count = (utf8.length + 10) / 11;
-        List<byte[]> frames = new ArrayList<>(count);
-        for (int i = 0; i < count; i++) {
-            int length = Math.min(11, utf8.length - i * 11);
-            int[] payload = new int[3 + length];
-            payload[0] = 1; // SMS reminder type
-            payload[1] = i + 1;
-            payload[2] = count;
-            for (int j = 0; j < length; j++) payload[3 + j] = utf8[i * 11 + j];
-            frames.add(RingProtocol.command(114, payload));
-        }
-        return frames;
     }
 }

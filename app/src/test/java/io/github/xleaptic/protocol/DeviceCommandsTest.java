@@ -2,9 +2,6 @@ package io.github.xleaptic.protocol;
 
 import static org.junit.Assert.*;
 
-import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
-import java.util.List;
 import org.junit.Test;
 
 public class DeviceCommandsTest {
@@ -28,25 +25,5 @@ public class DeviceCommandsTest {
         assertFalse(blank.enabled);
         assertEquals(4, blank.index);
         assertThrows(IllegalArgumentException.class, () -> DeviceCommands.readAlarm(8));
-    }
-
-    @Test public void multiByteTextSurvivesChunkBoundary() {
-        String message = "0123456789戒指提醒";
-        byte[] expected = message.getBytes(StandardCharsets.UTF_8);
-        List<byte[]> frames = DeviceCommands.pushText(message);
-        assertEquals(2, frames.size());
-        byte[] actual = new byte[expected.length];
-        for (int i = 0; i < frames.size(); i++) {
-            byte[] frame = frames.get(i);
-            assertTrue(RingProtocol.matches(frame, 114));
-            assertArrayEquals(new byte[]{1, (byte) (i + 1), 2}, Arrays.copyOfRange(frame, 1, 4));
-            System.arraycopy(frame, 4, actual, i * 11, Math.min(11, actual.length - i * 11));
-        }
-        assertArrayEquals(expected, actual);
-        char[] max = new char[22];
-        Arrays.fill(max, '圈');
-        assertEquals(6, DeviceCommands.pushText(new String(max)).size());
-        assertThrows(IllegalArgumentException.class, () -> DeviceCommands.pushText(new String(max) + "a"));
-        assertThrows(IllegalArgumentException.class, () -> DeviceCommands.pushText(" "));
     }
 }

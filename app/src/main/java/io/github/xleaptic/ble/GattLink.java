@@ -12,19 +12,21 @@ import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
 import android.bluetooth.le.BluetoothLeScanner;
 import android.bluetooth.le.ScanCallback;
+import android.bluetooth.le.ScanRecord;
 import android.bluetooth.le.ScanResult;
 import android.content.Context;
 import android.os.Build;
 import android.os.Handler;
 import android.os.ParcelUuid;
 
-import java.util.Locale;
+import java.util.Arrays;
 import java.util.UUID;
 
 /** GATT operations and their callbacks are serialized on the main thread. */
 @SuppressLint("MissingPermission")
 final class GattLink {
     private static final UUID COMMAND_SERVICE = uuid("6e40fff0-b5a3-f393-e0a9-e50e24dcca9e");
+    private static final ParcelUuid SCAN_COMMAND_SERVICE = new ParcelUuid(COMMAND_SERVICE);
     private static final UUID COMMAND_TX = uuid("6e400002-b5a3-f393-e0a9-e50e24dcca9e");
     private static final UUID COMMAND_RX = uuid("6e400003-b5a3-f393-e0a9-e50e24dcca9e");
     private static final UUID SERIAL_SERVICE = uuid("de5bf728-d711-4e47-af26-65e3012a5dc7");
@@ -78,18 +80,15 @@ final class GattLink {
         if (!adapter.isEnabled()) throw new IllegalStateException("请先开启蓝牙");
     }
 
-    private static boolean looksLikeRing(String name) {
-        if (name == null) return false;
-        String n = name.toLowerCase(Locale.ROOT);
-        return n.contains("leaptic") || n.contains("oudmon") || n.contains("ring");
-    }
-
     private void knownDevice(BluetoothDevice device, RingClient.Source source, String savedAddress) {
+        if (device.getType() == BluetoothDevice.DEVICE_TYPE_CLASSIC) return;
         String name = device.getName();
         String address = device.getAddress();
-        if (!address.equals(savedAddress) && !looksLikeRing(name)) return;
+        ParcelUuid[] cached = device.getUuids();
+        boolean hasCommandService = cached != null && Arrays.asList(cached).contains(SCAN_COMMAND_SERVICE);
+        RingClient.Match match = RingClient.Discovery.identify(address, savedAddress, name, hasCommandService);
         foundDevice = true;
-        owner.found(new RingClient.Discovery(address, name, source, true, null));
+        owner.found(new RingClient.Discovery(address, name, source, match, true, null));
     }
 
     void scan(String savedAddress, boolean scanNearby) {
@@ -109,17 +108,16 @@ final class GattLink {
                 main.post(() -> {
                     if (this != scanCallback) return;
                     try {
-                        String name = result.getScanRecord() == null ? null
-                                : result.getScanRecord().getDeviceName();
+                        ScanRecord record = result.getScanRecord();
+                        String name = record == null ? null : record.getDeviceName();
                         if (name == null) name = result.getDevice().getName();
                         foundDevice = true;
                         String address = result.getDevice().getAddress();
-                        boolean ring = address.equals(savedAddress) || looksLikeRing(name);
-                        if (result.getScanRecord() != null && result.getScanRecord().getServiceUuids() != null) {
-                            ring |= result.getScanRecord().getServiceUuids().contains(new ParcelUuid(COMMAND_SERVICE));
-                        }
+                        boolean hasCommandService = record != null && (record.getServiceData(SCAN_COMMAND_SERVICE) != null
+                                || record.getServiceUuids() != null && record.getServiceUuids().contains(SCAN_COMMAND_SERVICE));
+                        RingClient.Match match = RingClient.Discovery.identify(address, savedAddress, name, hasCommandService);
                         owner.found(new RingClient.Discovery(address, name, RingClient.Source.ADVERTISEMENT,
-                                ring, result.getRssi()));
+                                match, result.isConnectable(), result.getRssi()));
                     } catch (SecurityException ex) {
                         fail("需要蓝牙权限");
                     }

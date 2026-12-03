@@ -3,39 +3,77 @@ package io.github.xleaptic.ble;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 
 import java.time.LocalDate;
 import java.time.ZonedDateTime;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 import io.github.xleaptic.protocol.DeviceCommands;
 import io.github.xleaptic.protocol.DeviceCommands.Alarm;
+import io.github.xleaptic.protocol.AlarmTable;
 import io.github.xleaptic.protocol.HistoryReply;
+import io.github.xleaptic.protocol.Monitoring;
+import io.github.xleaptic.protocol.Monitoring.Metric;
+import io.github.xleaptic.protocol.Gesture;
+import io.github.xleaptic.protocol.RingTouch;
 import io.github.xleaptic.protocol.RingProtocol;
 import io.github.xleaptic.protocol.Sample;
 import io.github.xleaptic.protocol.SerialHistory;
 
-/** Public calls and listener callbacks run on the main thread. */
+/** BLE session. Public calls and listener callbacks run on the main thread. */
 public final class RingClient {
     public enum State { IDLE, SCANNING, CONNECTING, READY, SYNCING }
     public enum Source { CONNECTED, BONDED, ADVERTISEMENT }
+    public enum Match { LAST_USED, COMMAND_SERVICE, NAME, UNKNOWN }
 
     public static final class Discovery {
+        private static final Pattern RING_NAME = Pattern.compile("(?:^|[^a-z])(?:smart)?ring(?:$|[^a-z])");
         public final String address, name;
         public final Source source;
-        public final boolean ringCandidate;
+        public final Match match;
+        public final boolean connectable;
         public final Integer rssi;
 
-        Discovery(String address, String name, Source source, boolean ringCandidate, Integer rssi) {
+        Discovery(String address, String name, Source source, Match match, boolean connectable, Integer rssi) {
             this.address = address;
-            this.name = name == null || name.isEmpty() ? "未命名设备" : name;
+            this.name = name == null ? "" : name;
             this.source = source;
-            this.ringCandidate = ringCandidate;
+            this.match = match;
+            this.connectable = connectable;
             this.rssi = rssi;
+        }
+
+        static Match identify(String address, String savedAddress, String name, boolean hasCommandService) {
+            if (address.equalsIgnoreCase(savedAddress)) return Match.LAST_USED;
+            if (hasCommandService) return Match.COMMAND_SERVICE;
+            if (name != null) {
+                String lower = name.toLowerCase(Locale.ROOT);
+                if (lower.contains("leaptic") || lower.contains("oudmon") || lower.contains("戒指")
+                        || RING_NAME.matcher(lower).find()) return Match.NAME;
+            }
+            return Match.UNKNOWN;
+        }
+
+        /** Combine system and advertising evidence for the same address during one scan. */
+        public Discovery merge(Discovery newer) {
+            Source bestSource = source.compareTo(newer.source) <= 0 ? source : newer.source;
+            Match bestMatch = match.compareTo(newer.match) <= 0 ? match : newer.match;
+            Integer latestRssi = newer.rssi == null ? rssi : newer.rssi;
+            // Only adverts carry RSSI. A bonded device can be tried until an advert gives us evidence.
+            boolean canConnect = bestSource == Source.CONNECTED || latestRssi == null
+                    || (rssi != null && connectable) || (newer.rssi != null && newer.connectable);
+            String bestName = newer.name.isEmpty() ? name : newer.name;
+            return new Discovery(address, bestName, bestSource, bestMatch, canConnect, latestRssi);
         }
     }
 
@@ -43,6 +81,7 @@ public final class RingClient {
         void onState(State state, String detail);
         void onDevice(Discovery device);
         void onBattery(int percent);
+        default void onGesture(Gesture gesture) {}
         void onSyncResult(List<Sample> samples, boolean complete, String detail);
     }
 
@@ -72,7 +111,6 @@ public final class RingClient {
     private final ArrayDeque<Request> queue = new ArrayDeque<>();
     private final ArrayList<String> failures = new ArrayList<>();
     private final Runnable timeout = this::onTimeout;
-    private final Runnable nextPushPart = this::next;
     private State state = State.IDLE;
     private Request active;
     private boolean writeDone, responseDone, todayHasSteps;
@@ -80,7 +118,13 @@ public final class RingClient {
     private String success;
     private Runnable afterBatch;
     private BooleanSupplier keepSyncing;
+    private Runnable onBatchAborted;
     private long connectionId;
+    private boolean alarmSlotsRejected;
+    private final RingTouch touch = new RingTouch();
+    private final Runnable finishTaps = this::flushTaps;
+
+    private void flushTaps() { touch.flush(listener::onGesture); }
 
     public RingClient(Context context, Listener listener) {
         this.listener = listener;
@@ -107,6 +151,7 @@ public final class RingClient {
 
     public void connect(String address) {
         if (state == State.SYNCING) return;
+        clearPendingGestures();
         try {
             link.connect(address);
             status(State.CONNECTING, "正在连接并订阅戒指通知");
@@ -132,6 +177,7 @@ public final class RingClient {
     }
 
     void ready() {
+        alarmSlotsRejected = false;
         connectionId++;
         status(State.READY, link.hasSerial() ? "戒指已连接" : "戒指已连接，睡眠、血氧和体温通道不可用");
     }
@@ -143,14 +189,21 @@ public final class RingClient {
 
     void idle(String detail) {
         ArrayList<Sample> partial = collected;
+        Runnable aborted = onBatchAborted;
+        clearPendingGestures();
         reset();
         status(State.IDLE, detail);
+        if (aborted != null) aborted.run();
         if (partial != null) listener.onSyncResult(partial, false, "同步中断：" + detail);
+    }
+
+    public void clearPendingGestures() {
+        main.removeCallbacks(finishTaps);
+        touch.reset();
     }
 
     private void reset() {
         main.removeCallbacks(timeout);
-        main.removeCallbacks(nextPushPart);
         active = null;
         queue.clear();
         collected = null;
@@ -158,6 +211,7 @@ public final class RingClient {
         todayHasSteps = false;
         afterBatch = null;
         keepSyncing = null;
+        onBatchAborted = null;
     }
 
     public void sync(int days) {
@@ -253,6 +307,92 @@ public final class RingClient {
         return state == State.READY ? connectionId : -1;
     }
 
+    boolean alarmSlotsRejected() { return alarmSlotsRejected; }
+
+    void readAlarmTable(BiConsumer<AlarmTable,Boolean> show) {
+        if (state != State.READY) return;
+        if (!link.hasSerial()) { show.accept(null,false); return; }
+        success = "已检查戒指内置闹钟表";
+        AlarmTable[] result = new AlarmTable[1];
+        boolean[] answered = {false};
+        queueAlarmTableRead("读取内置闹钟表", true, value -> {
+            result[0] = value;
+            answered[0] = true;
+        });
+        afterBatch = () -> show.accept(result[0],answered[0]);
+        next();
+    }
+
+    private void queueAlarmTableRead(String label, boolean allowNoTable, Consumer<AlarmTable> receive) {
+        SerialHistory stream = new SerialHistory();
+        queue.add(new Request(label,true,AlarmTable.readRequest(),5000,chunk -> {
+            for (byte[] frame : stream.feed(chunk)) {
+                if ((frame[1] & 255) != AlarmTable.ACTION) continue;
+                // A write acknowledgement can precede the requested readback on the same channel.
+                if (frame.length >= 7 && frame[6] == 2) continue;
+                AlarmTable value = AlarmTable.decode(frame);
+                if (value == null && !allowNoTable) continue;
+                receive.accept(value);
+                return true;
+            }
+            return false;
+        }));
+    }
+
+    void saveAlarmTable(AlarmTable displayed, AlarmTable updated) {
+        if (state != State.READY) return;
+        success = "内置闹钟已保存并读回核对";
+        // Add write operations only after a fresh, complete snapshot matches the user's editor.
+        queueAlarmTableRead("核对当前内置闹钟", true, current -> {
+            if (!displayed.sameAs(current)) throw new IllegalArgumentException("闹钟表已变化或无法读取，请重新打开");
+            byte[] frame = updated.writeRequest();
+            // Vendor bulk transport sends contiguous slices of a single CRC-protected envelope.
+            // 20 bytes fits the default ATT MTU. Every slice waits for its GATT write callback.
+            for (int i = 0; i < frame.length; i += 20) {
+                byte[] slice = Arrays.copyOfRange(frame,i,Math.min(frame.length,i+20));
+                queue.add(new Request("写入内置闹钟",true,slice,5000,null));
+            }
+            queueAlarmTableRead("读回内置闹钟", false, actual -> {
+                if (!updated.sameAs(actual)) throw new IllegalArgumentException("写后回读不一致，保存未确认");
+            });
+        });
+        next();
+    }
+
+    public void readGestureMode(Consumer<Integer> done) {
+        if (state != State.READY) { done.accept(null); return; }
+        Integer[] result = {null};
+        success = "已读取手势模式";
+        enqueue("读取手势模式", RingTouch.readMode(), 4000, frame -> {
+            result[0] = RingTouch.modeFromReply(frame);
+            return result[0] != null;
+        });
+        afterBatch = () -> done.accept(result[0]);
+        onBatchAborted = () -> done.accept(null);
+        next();
+    }
+
+    public void writeGestureMode(int mode, Consumer<Boolean> done) {
+        if (state != State.READY) { done.accept(false); return; }
+        byte[] target = RingTouch.writeMode(mode);
+        boolean[] verified = {false};
+        success = "戒指手势模式已核对";
+        // Entering event mode uses the same disabled -> event transition as the ring's companion.
+        if (mode == RingTouch.EVENT_MODE)
+            enqueue("切换手势模式", RingTouch.writeMode(0), 4000, null);
+        enqueue("写入手势模式", target, 4000, null);
+        enqueue("核对手势模式", RingTouch.readMode(), 4000, frame -> {
+            Integer actual = RingTouch.modeFromReply(frame);
+            if (actual == null) return false;
+            if (actual != mode) throw new IllegalArgumentException("戒指当前模式为 " + actual);
+            verified[0] = true;
+            return true;
+        });
+        afterBatch = () -> done.accept(verified[0]);
+        onBatchAborted = () -> done.accept(false);
+        next();
+    }
+
     void readAlarms(Consumer<List<Alarm>> show) {
         if (state != State.READY) return;
         List<Alarm> slots = new ArrayList<>();
@@ -270,39 +410,51 @@ public final class RingClient {
 
     void saveAlarm(Alarm alarm) {
         if (state != State.READY) return;
-        success = "已保存戒指闹钟";
+        success = "戒指闹钟已保存并读回核对";
         enqueue("保存闹钟槽位 " + (alarm.index + 1), DeviceCommands.saveAlarm(alarm), 3000,
-                frame -> true);
+                ack -> {
+                    enqueue("读回戒指闹钟",DeviceCommands.readAlarm(alarm.index),3000,frame -> {
+                        Alarm actual = DeviceCommands.decodeAlarm(frame,alarm.index);
+                        if (actual.enabled != alarm.enabled || actual.hour != alarm.hour
+                                || actual.minute != alarm.minute || actual.weekMask != alarm.weekMask)
+                            throw new IllegalArgumentException("写后回读不一致，保存未确认");
+                        return true;
+                    });
+                    return true;
+                });
         next();
     }
 
-    void pushText(String text) {
+    void readMonitoring(Consumer<EnumMap<Metric, Monitoring>> show) {
         if (state != State.READY) return;
-        List<byte[]> frames = DeviceCommands.pushText(text);
-        success = "已发送文字（" + frames.size() + " 包）";
-        int part = 0;
-        for (byte[] frame : frames) {
-            enqueue("发送文字 " + (++part) + "/" + frames.size(), frame, 5000, null);
-        }
+        EnumMap<Metric, Monitoring> settings = new EnumMap<>(Metric.class);
+        for (Metric metric : Metric.values()) enqueue("读取" + metric.label + "设置", metric.read(), 3000, frame -> {
+            if (!metric.isReply(frame, 1)) return false;
+            settings.put(metric, new Monitoring(metric, frame));
+            return true;
+        });
+        success = "已读取监测设置";
+        afterBatch = () -> show.accept(settings);
         next();
     }
 
-    public void applySettings(boolean hr, int interval, boolean hrv, boolean spo2, boolean pressure,
-                              boolean temperature) {
+    void writeMonitoring(Monitoring original, boolean on, int interval) {
         if (state != State.READY) return;
-        if (interval != 1 && interval != 5 && interval != 10 && interval != 30 && interval != 60)
-            throw new IllegalArgumentException("Unsupported heart rate interval");
-        success = "戒指已确认监测设置";
-        setting("心率监测", 22, 2, hr ? 1 : 2, interval);
-        setting("HRV 监测", 56, 2, hrv ? 1 : 0);
-        setting("血氧监测", 44, 2, spo2 ? 1 : 0);
-        setting("压力监测", 54, 2, pressure ? 1 : 0);
-        setting("体温监测", 58, 3, 2, temperature ? 1 : 0, temperature ? 1 : 0);
+        Metric metric = original.metric;
+        enqueue("设置" + metric.label, original.write(on, interval), 3000, frame -> metric.isReply(frame, 2));
+        enqueue("核对" + metric.label, metric.read(), 3000, frame -> {
+            if (!metric.isReply(frame, 1)) return false;
+            Monitoring actual = new Monitoring(metric, frame);
+            if (actual.enabled != on) {
+                failures.add(metric.label + "开关未生效");
+            } else if (original.interval != interval && actual.interval != interval) {
+                String value = actual.interval == 0 ? "设备未报告间隔" : "设备返回 " + actual.interval + " " + metric.unit;
+                failures.add(metric.label + "间隔未确认（" + value + "）");
+            }
+            return true;
+        });
+        success = "已回读确认" + metric.label + "设置";
         next();
-    }
-
-    private void setting(String label, int opcode, int... args) {
-        enqueue(label, RingProtocol.command(opcode, args), 3000, frame -> true);
     }
 
     private void enqueue(String label, byte[] packet, int timeoutMs, Response response) {
@@ -312,7 +464,7 @@ public final class RingClient {
     private void next() {
         main.removeCallbacks(timeout);
         if (keepSyncing != null && !keepSyncing.getAsBoolean()) {
-            abort("后台采集已关闭");
+            finishBatch("后台采集已停止", false);
             return;
         }
         active = queue.poll();
@@ -320,13 +472,7 @@ public final class RingClient {
             active = queue.poll();
         if (active == null) {
             boolean complete = failures.isEmpty();
-            ArrayList<Sample> result = collected;
-            String detail = complete ? success : "未完成：" + String.join("、", failures);
-            Runnable finished = afterBatch;
-            reset();
-            status(State.READY, detail);
-            if (result != null) listener.onSyncResult(result, complete, detail);
-            if (finished != null) finished.run();
+            finishBatch(complete ? success : "未完成：" + String.join("、", failures), complete);
             return;
         }
         status(State.SYNCING, active.label);
@@ -343,23 +489,43 @@ public final class RingClient {
         }
     }
 
+    private void finishBatch(String detail, boolean complete) {
+        ArrayList<Sample> result = collected;
+        Runnable finished = afterBatch;
+        reset();
+        status(State.READY, detail);
+        if (result != null) listener.onSyncResult(result, complete, detail);
+        if (finished != null) finished.run();
+    }
+
     void written() {
         if (active == null) return;
         writeDone = true;
-        if (responseDone) {
-            if (!active.serial && active.packet[0] == 114 && !queue.isEmpty()) {
-                main.removeCallbacks(timeout);
-                main.postDelayed(nextPushPart, 30);
-            } else next();
-        }
+        if (responseDone) next();
     }
 
     void received(boolean serial, byte[] data) {
+        if (!serial && (state == State.READY || state == State.SYNCING)) {
+            int event = RingTouch.buttonEvent(data);
+            if (event != 0) {
+                main.removeCallbacks(finishTaps);
+                touch.accept(event, SystemClock.uptimeMillis(), listener::onGesture);
+                if (touch.hasPendingTaps()) main.postDelayed(finishTaps, RingTouch.TAP_WINDOW_MS);
+                return;
+            }
+        }
         if (active == null || active.serial != serial || responseDone) return;
         if (!serial) {
             if (!RingProtocol.matches(data, active.packet[0] & 255)) return;
             int error = RingProtocol.errorCode(data);
             if (error >= 0) {
+                if ((active.packet[0] & 255) == 36 && active.packet[1] == 0 && error == 0xee) {
+                    alarmSlotsRejected = true;
+                    queue.clear();
+                    success = "当前戒指使用手机定时闹钟";
+                    finishReply(null);
+                    return;
+                }
                 finishReply("戒指错误 " + error);
                 return;
             }
