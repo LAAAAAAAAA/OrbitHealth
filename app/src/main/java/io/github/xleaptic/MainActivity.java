@@ -51,6 +51,7 @@ public final class MainActivity extends Activity {
     private RingSession session;
     private RingClient client;
     private GesturePanel gestures;
+    private PcRelayDialog relayDialog;
     private RingStore db;
     private SharedPreferences prefs;
     private RingClient.State state = RingClient.State.IDLE;
@@ -85,6 +86,7 @@ public final class MainActivity extends Activity {
         session = RingSession.get(this);
         client = session.client;
         gestures = new GesturePanel(this, session, () -> address, this::ready);
+        relayDialog = new PcRelayDialog(this, ui, session);
         root = ui.col(); root.setBackgroundColor(Ui.PAPER);
         if (Build.VERSION.SDK_INT >= 35) {
             root.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -145,6 +147,7 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy() {
         closing = true;
         gestures.close();
+        relayDialog.close();
         session.detach(this);
         super.onDestroy();
     }
@@ -221,6 +224,8 @@ public final class MainActivity extends Activity {
         ui.section(content, "戒指设置");
         action("监测项目与频率", ready(), false, this::monitorSettings);
         action("手势与动作", ready(), false, () -> gestures.open());
+        action("转发手势到电脑", true, false, () -> relayDialog.show(prefs.getString("pc_relay_host", "")));
+        if (session.forwardsToPc()) content.addView(ui.text(session.relayStatus(), 14, Ui.MUTED, false));
         action("让戒指震动", ready(), false, client::findRing);
         action("管理闹钟", !address.isEmpty() && state != RingClient.State.SYNCING, false,
                 () -> io.github.xleaptic.ble.DeviceDialogs.alarms(this, client, address));
@@ -381,7 +386,9 @@ public final class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] grants) {
         super.onRequestPermissionsResult(request, permissions, grants);
-        if (request == BLE_PERMISSION) {
+        if (request == PcRelayDialog.NETWORK_PERMISSION) {
+            relayDialog.onPermissionResult(grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED);
+        } else if (request == BLE_PERMISSION) {
             awaitingBluetoothResult = false;
             for (String p : blePermissions()) if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) {
                 if (Build.VERSION.SDK_INT <= 30 && pendingAddress == null) {
@@ -437,6 +444,10 @@ public final class MainActivity extends Activity {
     boolean handlesForegroundGestures() { return resumed && !isFinishing(); }
     boolean previewGesture(String ring, Gesture gesture) { return gestures.preview(ring, gesture); }
     void updateGesturePermission() { gestures.updatePermission(); }
+    void updateRelayStatus() {
+        relayDialog.update();
+        if (devicePage) render(false);
+    }
     void onSyncSaved(String detail) {
         status = detail;
         render(false);

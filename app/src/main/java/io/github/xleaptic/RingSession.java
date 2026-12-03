@@ -29,6 +29,7 @@ final class RingSession implements RingClient.Listener {
     private final SharedPreferences devices;
     private final SharedPreferences gestures;
     private final SyncRuntime runtime;
+    private final PcRelay pcRelay;
     private final Handler main = new Handler(Looper.getMainLooper());
     final RingClient client;
     private MainActivity ui;
@@ -38,6 +39,8 @@ final class RingSession implements RingClient.Listener {
     private String address, connectingAddress, connectingName;
     private int battery = -1;
     private boolean changingMode;
+    private boolean forwardToPc;
+    private String relayStatus = "局域网转发已关闭";
     private RingClient.Listener backgroundReader;
 
     private RingSession(Context context) {
@@ -46,6 +49,10 @@ final class RingSession implements RingClient.Listener {
         client = new RingClient(context, this);
         devices = context.getSharedPreferences("device", Context.MODE_PRIVATE);
         gestures = GestureActions.preferences(context);
+        pcRelay = new PcRelay(main::post, status -> {
+            relayStatus = status;
+            if (ui != null) ui.updateRelayStatus();
+        });
         address = devices.getString("address", "");
     }
 
@@ -78,6 +85,22 @@ final class RingSession implements RingClient.Listener {
 
     boolean canControlOtherApps() { return control != null; }
 
+    boolean forwardsToPc() { return forwardToPc; }
+    String relayStatus() { return relayStatus; }
+
+    void startPcRelay(String host, String code) {
+        client.clearPendingGestures();
+        forwardToPc = true;
+        devices.edit().putString("pc_relay_host", host).apply();
+        pcRelay.connect(host, code);
+    }
+
+    void stopPcRelay() {
+        client.clearPendingGestures();
+        forwardToPc = false;
+        pcRelay.disconnect();
+    }
+
     void setChangingMode(boolean changing) {
         changingMode = changing;
         client.clearPendingGestures();
@@ -91,7 +114,9 @@ final class RingSession implements RingClient.Listener {
     }
 
     private void closeIfUnused() {
-        if (ui != null || state == RingClient.State.IDLE) return;
+        if (ui != null) return;
+        if (control == null && forwardToPc) stopPcRelay();
+        if (state == RingClient.State.IDLE) return;
         if (!keepsGestureConnection()) client.close();
     }
 
@@ -159,6 +184,11 @@ final class RingSession implements RingClient.Listener {
         MainActivity foreground = ui != null && ui.handlesForegroundGestures() ? ui : null;
         if (foreground != null && foreground.previewGesture(address, gesture)) return;
         if (changingMode || !GestureActions.enabled(gestures, address)) return;
+        if (forwardToPc) {
+            // Keep the selected destination even when the PC is unavailable.
+            if (foreground != null || control != null) pcRelay.send(gesture);
+            return;
+        }
         GestureActions.run(context, client, state == RingClient.State.READY, control, foreground, address, gesture);
     }
 

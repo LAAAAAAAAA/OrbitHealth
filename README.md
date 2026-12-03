@@ -1,6 +1,6 @@
 # xLeaptic
 
-xLeaptic 是 Leaptic 戒指的非官方 Android 客户端。它通过低功耗蓝牙读取戒指中的健康记录，保存在本机，支持离线查看和按天导出。应用界面为中文，最低支持 Android 8.0（API 26）。
+xLeaptic 是 Leaptic 戒指的非官方 Android 客户端。它通过低功耗蓝牙读取戒指中的健康记录，保存在本机，支持离线查看和按天导出。应用界面为中文，最低支持 Android 8.0（API 26）。Windows 和 macOS 客户端可把戒指手势映射为 PowerPoint、Keynote 等应用的快捷键。
 
 本项目的戒指通信协议实现参考了 [ColorfulCSZ/leaptic-sync](https://github.com/ColorfulCSZ/leaptic-sync)。
 
@@ -55,7 +55,19 @@ xLeaptic 是 Leaptic 戒指的非官方 Android 客户端。它通过低功耗�
 
 也可以用 **开始同步** 或戒指的「同步今天」手势主动读取，并从健康记录页面手动导出。
 
+## Windows 和 macOS 手势遥控
+
+从 [GitHub Releases](https://github.com/uiharuayako/xleaptic/releases/latest) 下载桌面客户端。Windows x64 解压后运行 `xleaptic.exe`。macOS 14 及以上解压后将 `xLeaptic.app` 拖入「应用程序」，同一个包支持 Apple Silicon 和 Intel。Mac 版采用临时签名，尚未经过 Apple 公证；首次打开若被系统拦截，可在「系统设置 → 隐私与安全性」中确认打开。
+
+1. **戒指直连**。在电脑点 **扫描戒指**。上次连接的戒指、广播 Leaptic 服务的设备和名称匹配的设备优先显示，其余设备默认折叠。Windows 还可以用 Android「我的戒指」里的完整蓝牙地址或末四位筛选。macOS 需要蓝牙权限，列表显示此 Mac 分配的设备 UUID，可用该 UUID 再次查找。若电脑搜不到戒指，临时关闭手机系统蓝牙，双击戒指触控区唤醒后重新扫描。电脑显示「触控模式 9 已验证」后可重新打开手机蓝牙。
+2. **手机转发**。让 Android 保持戒指连接，在 **手势与动作** 启用自定义手势并关闭预览。电脑切到 **手机转发 → 开始接收**。在 Android 的 **我的戒指 → 转发手势到电脑** 输入电脑显示的局域网 IPv4 地址和本次 8 位配对码。按系统提示允许本地网络访问。手机切到其他应用时，需启用 Android 跨应用控制。结束时在 Android 点 **停止转发，恢复手机动作**，电脑点 **停止接收**。
+3. **控制放映**。两种连接共用六个手势绑定。默认上滑为上一页（`PageUp`），下滑为下一页（`PageDown`）。每个手势可单独设置按键或组合键，留空即停用。Windows 可填 `Ctrl+Shift+A`，Mac 可填 `Cmd+Shift+A`。点 **保存快捷键**，把放映窗口切到前台。Mac 需在「系统设置 → 隐私与安全性 → 辅助功能」中允许 xLeaptic 发送按键。若戒指闲置后没有响应，先双击触控区唤醒。
+
+快捷键保存在 Windows 的 `%LOCALAPPDATA%\xLeaptic\Windows\shortcuts.txt` 或 macOS 的 `~/Library/Application Support/xLeaptic/shortcuts.txt`。手机转发以明文传输配对码和手势，只适合可信局域网。每次开始接收会生成新码。连接失败时请确认手机和电脑在同一网络，并允许桌面客户端在本地网络接收 TCP 48190 连接。
+
 ## 构建
+
+### Android
 
 使用 JDK 17、Android SDK Platform 37.0 和 Build Tools 36.0.0。在 Android Studio 中打开项目根目录，或先设置 `ANDROID_HOME` 后从 PowerShell 运行以下命令。
 
@@ -71,9 +83,22 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 `app/src/main/java/io/github/xleaptic/protocol` 包含命令编码、分页应答和历史数据解码。`ble` 包含 GATT 连接和串行命令队列。应用层使用 SQLite 按戒指、指标和采样时刻合并数据。
 
+### Windows 和 macOS
+
+两个桌面平台共用 Rust 和 [Native Shell](https://nsh.dev/)。安装 Rust 1.100.1。Windows x64 还需要 Visual Studio C++ 构建工具及 Windows SDK，Mac 需要 Xcode Command Line Tools。在仓库根目录执行：
+
+```sh
+cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml
+cargo +1.100.1 build --release --locked --manifest-path desktop/Cargo.toml
+```
+
+Windows 可直接运行 `desktop/target/release/xleaptic.exe`。在 Mac 上把 arm64 和 x86_64 两份可执行文件作为参数传给 `bash desktop/package-macos.sh <版本> <arm64 文件> <x86_64 文件> <输出目录>`，可生成带图标和权限说明的通用应用压缩包。
+
 ## 自动发布
 
-在 `app/build.gradle` 中提高 `versionName`（主版本.次版本.修订号）并递增 `versionCode`，推送到 `main` 后，GitHub Actions 会运行单元测试、构建并验证签名 APK。以 `0.1.1` 为例，成功后会自动创建标签 `v0.1.1`，并将 `xleaptic-0.1.1.apk` 附到对应的 [GitHub Release](https://github.com/uiharuayako/xleaptic/releases)。
+GitHub Actions 在拉取请求和每次推送到 `main` 时测试并构建 Android、Windows x64、macOS。macOS 在 Apple Silicon 和 Intel 上分别测试，合并为通用应用后再验证签名并启动。
+
+发布时同步提高 `app/build.gradle` 的 `versionName` 和 `desktop/Cargo.toml` 的包版本，递增 Android 的 `versionCode` 并更新 `desktop/Cargo.lock`。推送到 `main` 后，所有平台构建成功才会创建 `vX.Y.Z` 标签，并在同一条 [GitHub Release](https://github.com/uiharuayako/xleaptic/releases) 中提供正式签名 APK、Windows 便携 ZIP 和 macOS 通用 ZIP。
 
 首次启用时，在仓库的 **Settings → Secrets and variables → Actions** 中配置 `ANDROID_KEYSTORE_BASE64`（单个私钥的 PKCS#12 签名库文件的 Base64 内容）和 `ANDROID_KEYSTORE_PASSWORD`（签名库与私钥共用的密码）。后续版本沿用同一签名，已安装正式版的用户即可覆盖升级。
 

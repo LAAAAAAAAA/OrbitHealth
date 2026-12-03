@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleName</key><string>xLeaptic</string>
+    <key>CFBundleIdentifier</key><string>io.github.xleaptic.macos</string>
+    <key>CFBundleExecutable</key><string>xleaptic</string>
+    <key>CFBundleIconFile</key><string>xleaptic.icns</string>
+    <key>CFBundleShortVersionString</key><string>0</string>
+    <key>CFBundleVersion</key><string>0</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>xLeaptic 使用蓝牙连接你的戒指，接收翻页等手势。</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>开启手机转发时，xLeaptic 从同一局域网的手机接收戒指手势。</string>
+</dict>
+</plist>
