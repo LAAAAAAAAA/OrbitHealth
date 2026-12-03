@@ -153,6 +153,13 @@ final class RingSession implements RingClient.Listener {
         client.connect(mac);
     }
 
+    void disconnectByUser() {
+        String ring = state == RingClient.State.CONNECTING ? connectingAddress : address;
+        RingHandoff.pause(context, ring);
+        if (forwardToPc) stopPcRelay();
+        client.disconnect();
+    }
+
     @Override public void onState(RingClient.State next, String message) {
         if (next == RingClient.State.READY && state == RingClient.State.CONNECTING) {
             address = connectingAddress;

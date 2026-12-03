@@ -109,6 +109,10 @@ public final class SyncJob extends JobService {
                 end("后台采集已关闭");
                 return;
             }
+            if (RingHandoff.isPaused(SyncJob.this, ring)) {
+                end(RingHandoff.PAUSED_MESSAGE);
+                return;
+            }
             RingSession session = RingSession.get(SyncJob.this);
             usingGestureConnection = session.canReuseForBackground(ring);
             if (!usingGestureConnection && !BleSession.claimBackground(preempt)) {
@@ -124,7 +128,7 @@ public final class SyncJob extends JobService {
             }
             try {
                 client = new RingClient(getApplicationContext(), this);
-                client.connect(ring);
+                client.connectInBackground(SyncJob.this, ring);
             } catch (RuntimeException e) {
                 end("无法连接戒指（" + e.getClass().getSimpleName() + "）");
             }

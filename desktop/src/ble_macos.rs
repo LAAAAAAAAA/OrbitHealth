@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use crate::{
     protocol::{self, EVENT_MODE, Touch},
-    worker::{Reporter, Update},
+    worker::{Reporter, Update, combine},
 };
 
 const SERVICE: Uuid = Uuid::from_u128(0x6e40fff0_b5a3_f393_e0a9_e50e24dcca9e);
@@ -207,6 +207,7 @@ pub async fn connect(
     data: &Path,
     report: &Reporter,
     stop: &CancellationToken,
+    handoff: &CancellationToken,
 ) -> Result<(), String> {
     // Each worker owns a separate Tokio runtime and CBCentralManager. Reacquire this
     // Mac's CBPeripheral by identifier on the manager that will own the connection.
@@ -278,14 +279,36 @@ pub async fn connect(
         device.disconnect(),
     )
     .await;
-    combine(combine(result, restored), disconnected)
-}
-fn combine(result: Result<(), String>, cleanup: Result<(), String>) -> Result<(), String> {
-    match (result, cleanup) {
-        (Err(e), Err(c)) => Err(format!("{e} {c}")),
-        (Err(e), _) | (_, Err(e)) => Err(e),
-        _ => Ok(()),
-    }
+    let released = if disconnected.is_ok() && handoff.is_cancelled() {
+        // The disconnect callback is per app. A paired HID driver or another app
+        // can keep the same peripheral connected to macOS.
+        let remaining = time::timeout(Duration::from_secs(6), async {
+            loop {
+                let options = RetrievePeripheralsOptions {
+                    identifiers: None,
+                    services: Some(vec![SERVICE]),
+                };
+                let connected = adapter
+                    .retrieve_peripherals(options)
+                    .await
+                    .map_err(|e| format!("无法确认 macOS 是否已断开戒指：{e}"))?;
+                if !connected.iter().any(|p| p.id() == device.id()) {
+                    return Ok(());
+                }
+                time::sleep(Duration::from_millis(400)).await;
+            }
+        })
+        .await;
+        remaining.unwrap_or_else(|_| {
+            Err(
+                "本应用已释放戒指，macOS 还没有确认断开。请检查其他使用戒指的应用或系统蓝牙连接。"
+                    .into(),
+            )
+        })
+    } else {
+        disconnected
+    };
+    combine(combine(result, restored), released)
 }
 
 struct Link {

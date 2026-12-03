@@ -1,5 +1,7 @@
 use std::{cell::RefCell, path::PathBuf, time::Duration};
 
+#[cfg(windows)]
+use crate::windows_handoff::{self, Action as WindowsAction};
 use nsh_base::button;
 use nsh_core::{
     desktop::window::WindowAttributes,
@@ -38,10 +40,18 @@ enum Source {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Activity {
     Idle,
+    Running(InputTask),
+    Stopping(InputTask),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InputTask {
+    #[cfg(windows)]
+    WindowsInput,
     Scan,
-    Connect,
+    Connecting,
+    Connected,
     Listen,
-    Stop,
 }
 
 #[derive(Clone, Copy)]
@@ -50,6 +60,8 @@ struct Ui {
     activity: Signal<Activity>,
     ready: Signal<Option<u64>>,
     status: Signal<String>,
+    #[cfg(windows)]
+    windows_action: Signal<Option<(u64, WindowsAction)>>,
     detail: Signal<String>,
     endpoints: Signal<String>,
     pin: Signal<String>,
@@ -78,11 +90,21 @@ impl Ui {
             Ok(fields) => (fields, String::new()),
             Err(error) => (std::array::from_fn(|_| String::new()), error),
         };
+        #[cfg(windows)]
+        let (windows_action, error) = match data_dir().and_then(|p| windows_handoff::pending(&p)) {
+            Ok(pending) => (
+                pending.map(|(address, _)| (address, WindowsAction::Restore)),
+                error,
+            ),
+            Err(e) => (None, format!("{error} {e}").trim().to_owned()),
+        };
         let bindings = Bindings::parse(&fields).expect("validated bindings");
         Self {
             source: signal(Source::Bluetooth),
             activity: signal(Activity::Idle),
             ready: signal(None),
+            #[cfg(windows)]
+            windows_action: signal(windows_action),
             status: signal("等待扫描附近戒指".into()),
             detail: signal(String::new()),
             endpoints: signal(String::new()),
@@ -125,15 +147,35 @@ impl Ui {
         if self.activity.get_untracked() != Activity::Idle {
             return;
         }
+        #[cfg(windows)]
+        if matches!(request, Request::Scan | Request::Connect(..))
+            && matches!(
+                self.windows_action.get_untracked(),
+                Some((_, WindowsAction::Pause))
+            )
+        {
+            self.windows_action.set(None);
+        }
         let (activity, status) = match &request {
+            #[cfg(windows)]
+            Request::WindowsInput(_, action, _) => (
+                Activity::Running(InputTask::WindowsInput),
+                match action {
+                    WindowsAction::Pause => "正在申请临时释放 Windows 输入连接…",
+                    WindowsAction::Restore => "正在恢复 Windows 输入连接…",
+                },
+            ),
             Request::Scan => {
                 self.has_scan.set(false);
                 self.devices.set(Vec::new());
                 self.other.set(false);
-                (Activity::Scan, "正在扫描附近 BLE 设备…")
+                (Activity::Running(InputTask::Scan), "正在扫描附近 BLE 设备…")
             }
-            Request::Connect(_, _) => (Activity::Connect, "正在验证戒指服务与触控模式…"),
-            Request::Listen => (Activity::Listen, "正在开启局域网监听…"),
+            Request::Connect(_, _) => (
+                Activity::Running(InputTask::Connecting),
+                "正在验证戒指服务与触控模式…",
+            ),
+            Request::Listen => (Activity::Running(InputTask::Listen), "正在开启局域网监听…"),
         };
         self.detail.set(String::new());
         match Worker::start(request) {
@@ -147,28 +189,44 @@ impl Ui {
     }
 
     fn connect(self, device: Device) {
+        #[cfg(windows)]
+        if matches!(
+            self.windows_action.get_untracked(),
+            Some((_, WindowsAction::Restore))
+        ) {
+            self.detail
+                .set("请先恢复上次暂停的 Windows 输入连接，再连接戒指。".into());
+            return;
+        }
         match data_dir() {
             Ok(path) => self.start(Request::Connect(device, path)),
             Err(error) => self.detail.set(error),
         }
     }
 
-    fn stop(self) {
-        if matches!(
-            self.activity.get_untracked(),
-            Activity::Idle | Activity::Stop
-        ) {
+    fn stop(self, handoff: bool) {
+        let Activity::Running(task) = self.activity.get_untracked() else {
             return;
-        }
+        };
         self.ready.set(None);
-        self.activity.set(Activity::Stop);
-        self.status.set("正在断开…".into());
+        self.activity.set(Activity::Stopping(task));
+        self.status.set(
+            match task {
+                #[cfg(windows)]
+                InputTask::WindowsInput => "正在恢复 Windows 输入连接…",
+                InputTask::Scan => "正在停止扫描…",
+                InputTask::Connecting => "正在取消连接…",
+                InputTask::Connected => "正在断开戒指…",
+                InputTask::Listen => "正在停止手机接收…",
+            }
+            .into(),
+        );
         self.detail.set(String::new());
         self.pin.set(String::new());
         self.endpoints.set(String::new());
         WORKER.with(|current| {
             if let Some(worker) = current.borrow().as_ref() {
-                worker.stop();
+                worker.stop(handoff && task == InputTask::Connected);
             }
         });
     }
@@ -178,7 +236,7 @@ impl Ui {
             self.open.set(false);
         } else {
             self.closing.set(true);
-            self.stop();
+            self.stop(false);
         }
     }
 
@@ -213,16 +271,29 @@ impl Ui {
                 self.finish(result);
                 break;
             }
-            if self.activity.get_untracked() == Activity::Stop {
+            #[cfg(windows)]
+            if let Update::WindowsInputAction(next) = &update {
+                self.windows_action.set(*next);
+                continue;
+            }
+            if matches!(self.activity.get_untracked(), Activity::Stopping(_)) {
                 continue;
             }
             match update {
+                #[cfg(windows)]
+                Update::WindowsInputPaused => self.status.set(
+                    "这枚戒指的 Windows 输入已暂停，请在手机或 Mac 上连接。45 秒后自动恢复。"
+                        .into(),
+                ),
+                #[cfg(windows)]
+                Update::WindowsInputAction(_) => unreachable!(),
                 Update::ScanResults(devices) => {
                     self.devices.set(devices);
                     self.has_scan.set(true);
                     self.status.set("扫描完成".into());
                 }
                 Update::Ready(message) => {
+                    self.activity.set(Activity::Running(InputTask::Connected));
                     self.ready.set(Some(1));
                     self.status.set(message);
                 }
@@ -270,14 +341,20 @@ impl Ui {
                 self.detail.set(message);
             }
             Ok(()) => {
-                if before != Activity::Scan || !self.has_scan.get_untracked() {
-                    self.status.set(
-                        match self.source.get_untracked() {
-                            Source::Bluetooth => "戒指连接或扫描已停止",
-                            Source::Phone => "手机接收已关闭",
-                        }
-                        .into(),
-                    );
+                #[cfg(windows)]
+                if matches!(before, Activity::Running(InputTask::WindowsInput)) {
+                    self.status.set("Windows 输入连接已恢复".into());
+                }
+                if let Activity::Stopping(task) = before {
+                    let status = match task {
+                        #[cfg(windows)]
+                        InputTask::WindowsInput => "Windows 输入连接已恢复",
+                        InputTask::Scan => "已停止扫描",
+                        InputTask::Connecting => "已取消连接",
+                        InputTask::Connected => "已断开戒指，可在另一台设备上连接",
+                        InputTask::Listen => "手机接收已关闭",
+                    };
+                    self.status.set(status.into());
                 }
                 if self.closing.get_untracked() {
                     self.open.set(false);
@@ -312,13 +389,13 @@ fn data_dir() -> Result<PathBuf, String> {
 const DEVICE_FIELD: (&str, &str, &str) = (
     "戒指地址",
     "完整地址或尾号，例如 AB:CD",
-    "可在 Android 的「我的戒指」查看地址。直连前请让手机释放蓝牙连接。戒指触控休眠时双击唤醒，然后重新扫描。",
+    "可在 Android 的「我的戒指」查看地址，并断开手机与戒指的连接。戒指触控休眠时双击唤醒，然后重新扫描。",
 );
 #[cfg(target_os = "macos")]
 const DEVICE_FIELD: (&str, &str, &str) = (
     "本机设备标识",
     "可选，输入此 Mac 显示的完整 UUID",
-    "候选列表优先显示上次连接的戒指以及服务或名称匹配的设备。Mac 使用本机 UUID，与手机的蓝牙地址不同。直连前请释放手机连接，双击唤醒戒指后扫描。",
+    "候选列表优先显示上次连接的戒指以及服务或名称匹配的设备。Mac 使用本机 UUID，与手机的蓝牙地址不同。手机已连接时，可在「我的戒指」中断开连接，再用 Mac 扫描。",
 );
 
 #[component]
@@ -432,25 +509,44 @@ fn source_button(ui: Ui, source: Source, label: &'static str) -> impl IntoElemen
 }
 
 fn bluetooth(ui: Ui) -> impl IntoElement {
-    view()
-        .gap_3()
-        .child(
-            view()
-                .flex_row()
-                .gap_2()
-                .child(control(
-                    "扫描戒指",
-                    true,
-                    move || ui.is_busy(),
-                    move || ui.start(Request::Scan),
-                ))
-                .child(control(
-                    "停止扫描或断开",
-                    false,
-                    move || matches!(ui.activity.get(), Activity::Idle | Activity::Stop),
-                    move || ui.stop(),
-                )),
-        )
+    let actions = view().gap_3();
+    #[cfg(windows)]
+    let actions = actions.child(when(
+        move || ui.windows_action.get().is_some() && ui.activity.get() == Activity::Idle,
+        move || {
+            let (address, action) = ui.windows_action.get_untracked().expect("visible Windows input action");
+            let (label, help) = match action {
+                WindowsAction::Pause => ("释放 Windows 输入连接", "仅临时停用这枚戒指的 Windows 键鼠服务。允许管理员授权后，请在 45 秒内用另一台设备连接；也可提前恢复。"),
+                WindowsAction::Restore => ("恢复 Windows 输入连接", "上次暂时停用的戒指键鼠服务需要恢复。请允许管理员授权。"),
+            };
+            view().gap_2()
+                .child(text(help).text_sm().text_color(rgb(MUTED)))
+                .child(control(label, true, move || ui.is_busy(), move || match data_dir() {
+                    Ok(data) => ui.start(Request::WindowsInput(address, action, data)),
+                    Err(e) => ui.detail.set(e),
+                }))
+        },
+    ));
+    actions
+        .child(control(
+            move || match ui.activity.get() {
+                Activity::Idle => "扫描戒指",
+                Activity::Running(task) | Activity::Stopping(task) => match task {
+                    #[cfg(windows)]
+                    InputTask::WindowsInput => "立即恢复 Windows 输入连接",
+                    InputTask::Scan => "停止扫描",
+                    InputTask::Connecting => "取消连接",
+                    InputTask::Connected => "断开连接",
+                    InputTask::Listen => "停止接收",
+                },
+            },
+            true,
+            move || matches!(ui.activity.get(), Activity::Stopping(_)),
+            move || match ui.activity.get_untracked() {
+                Activity::Idle => ui.start(Request::Scan),
+                _ => ui.stop(true),
+            },
+        ))
         .child(
             text(DEVICE_FIELD.0)
                 .text_sm()
@@ -563,7 +659,7 @@ fn phone(ui: Ui) -> impl IntoElement {
         .child(
             view().flex_row().gap_2()
                 .child(control("开始接收", true, move || ui.is_busy(), move || ui.start(Request::Listen)))
-                .child(control("停止接收", false, move || ui.activity.get() != Activity::Listen, move || ui.stop())),
+                .child(control("停止接收", false, move || ui.activity.get() != Activity::Running(InputTask::Listen), move || ui.stop(false))),
         )
         .child(text("手机和电脑连接同一可信局域网。在 Android 的「我的戒指 → 转发手势到电脑」输入地址和配对码。").text_sm().text_color(rgb(MUTED)))
         .child(text(format!("如果无法连接，请选择与手机在同一网络的地址，并允许本应用在本地网络接收 TCP {PORT} 连接。"))
@@ -651,7 +747,7 @@ fn field(value: Signal<String>, label: &'static str, placeholder: &'static str) 
 }
 
 fn control(
-    label: &'static str,
+    label: impl IntoReactive<SharedString>,
     primary: bool,
     disabled: impl Fn() -> bool + 'static,
     action: impl Fn() + 'static,

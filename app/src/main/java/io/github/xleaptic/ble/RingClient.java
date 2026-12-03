@@ -18,6 +18,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
+import io.github.xleaptic.RingHandoff;
 import io.github.xleaptic.protocol.DeviceCommands;
 import io.github.xleaptic.protocol.DeviceCommands.Alarm;
 import io.github.xleaptic.protocol.AlarmTable;
@@ -106,6 +107,7 @@ public final class RingClient {
     }
 
     private final Listener listener;
+    private Runnable stopWatchingHandoff;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final GattLink link;
     private final ArrayDeque<Request> queue = new ArrayDeque<>();
@@ -149,6 +151,16 @@ public final class RingClient {
         }
     }
 
+    /** Called once for a short-lived background sync or alarm client, on the main thread. */
+    public void connectInBackground(Context context, String address) {
+        if (RingHandoff.isPaused(context, address)) {
+            idle(RingHandoff.PAUSED_MESSAGE);
+            return;
+        }
+        stopWatchingHandoff = RingHandoff.onPause(context, address, () -> abort(RingHandoff.PAUSED_MESSAGE));
+        connect(address);
+    }
+
     public void connect(String address) {
         if (state == State.SYNCING) return;
         clearPendingGestures();
@@ -188,6 +200,10 @@ public final class RingClient {
     }
 
     void idle(String detail) {
+        if (stopWatchingHandoff != null) {
+            stopWatchingHandoff.run();
+            stopWatchingHandoff = null;
+        }
         ArrayList<Sample> partial = collected;
         Runnable aborted = onBatchAborted;
         clearPendingGestures();

@@ -124,7 +124,8 @@ public final class MainActivity extends Activity {
         visible = true;
         SyncJobs.reconcile(this, runtime.settings);
         SyncJobs.requestExports(this, runtime.settings, address);
-        if (!address.isEmpty() && state == RingClient.State.IDLE && !awaitingBluetoothResult)
+        if (!address.isEmpty() && state == RingClient.State.IDLE && !awaitingBluetoothResult
+                && !RingHandoff.isPaused(this, address))
             connectTo(address);
         render(false);
         loadDay();
@@ -197,19 +198,25 @@ public final class MainActivity extends Activity {
     private boolean ready() { return state == RingClient.State.READY; }
 
     private void showDevice() {
+        boolean paused = state == RingClient.State.IDLE && RingHandoff.isPaused(this, address);
         LinearLayout card = ui.col(); ui.pad(card, 18, 17); card.setBackground(ui.shape(Ui.FOREST, 18));
         card.addView(ui.text(deviceName.isEmpty() ? "Leaptic 戒指" : deviceName, 23, Ui.WHITE, true));
         ui.gap(card, 5); card.addView(ui.text(status, 15, Ui.MINT, false));
+        if (paused) card.addView(ui.text("xLeaptic 已暂停自动重连。请在另一台设备上连接戒指。如果手机上还有其他应用连着戒指，请先在该应用中断开。", 14, Ui.MINT, false));
         if (!address.isEmpty()) { ui.gap(card, 5); card.addView(ui.text(address
                 + (battery >= 0 ? "   ·   电量 " + battery + "%" : ""), 13, 0xffd0ded2, false)); }
         content.addView(card); ui.gap(content, 10);
         if (state == RingClient.State.IDLE || state == RingClient.State.SCANNING) {
             if (!address.isEmpty() && state == RingClient.State.IDLE)
-                action("连接上次使用的戒指", true, true, () -> beginBluetooth(address));
+                action(paused ? "重新连接戒指" : "连接上次使用的戒指", true, true, () -> beginBluetooth(address));
             if (state == RingClient.State.SCANNING) action("停止扫描", true, false, client::disconnect);
             else action("扫描附近戒指", true, address.isEmpty(), () -> beginBluetooth(null));
             discoveries = ui.col(); content.addView(discoveries); renderDevices();
-        } else action(state == RingClient.State.SYNCING ? "中止操作并断开" : "断开连接", true, false, client::disconnect);
+        } else {
+            String label = state == RingClient.State.CONNECTING ? "取消连接"
+                    : state == RingClient.State.SYNCING ? "中止操作并断开戒指" : "断开戒指连接";
+            action(label, true, false, session::disconnectByUser);
+        }
 
         ui.section(content, "健康同步");
         long last = prefs.getLong("sync." + address, 0);
@@ -366,6 +373,7 @@ public final class MainActivity extends Activity {
                             }).show();
                 }
             } else {
+                RingHandoff.resume(this, pendingAddress);
                 connectTo(pendingAddress);
             }
         } catch (SecurityException e) { error("蓝牙权限已撤销",e); }

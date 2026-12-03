@@ -10,15 +10,24 @@ pub enum Request {
     Scan,
     Connect(ble::Device, PathBuf),
     Listen,
+    #[cfg(windows)]
+    WindowsInput(u64, crate::windows_handoff::Action, PathBuf),
 }
 
 pub enum Update {
     ScanResults(Vec<ble::Device>),
     Ready(String),
-    Listening { addresses: String, pin: String },
+    Listening {
+        addresses: String,
+        pin: String,
+    },
     Peer(Option<(u64, String)>),
     Detail(String),
     Finished(Result<(), String>),
+    #[cfg(windows)]
+    WindowsInputAction(Option<(u64, crate::windows_handoff::Action)>),
+    #[cfg(windows)]
+    WindowsInputPaused,
 }
 
 #[derive(Clone)]
@@ -42,8 +51,20 @@ impl Reporter {
     }
 }
 
+pub(super) fn combine(
+    result: Result<(), String>,
+    cleanup: Result<(), String>,
+) -> Result<(), String> {
+    match (result, cleanup) {
+        (Err(e), Err(c)) => Err(format!("{e} {c}")),
+        (Err(e), _) | (_, Err(e)) => Err(e),
+        _ => Ok(()),
+    }
+}
+
 pub struct Worker {
     stop: CancellationToken,
+    handoff: CancellationToken,
     thread: thread::JoinHandle<()>,
     pub updates: mpsc::Receiver<Update>,
     pub gestures: mpsc::Receiver<(u64, Gesture)>,
@@ -59,21 +80,27 @@ impl Worker {
         };
         let stop = CancellationToken::new();
         let token = stop.clone();
+        let handoff = CancellationToken::new();
+        let manual = handoff.clone();
         let thread = thread::Builder::new()
             .name("xleaptic-input".into())
             .spawn(move || {
-                report.update(Update::Finished(run(request, &report, &token)));
+                report.update(Update::Finished(run(request, &report, &token, &manual)));
             })
             .map_err(|error| format!("无法启动手势输入：{error}"))?;
         Ok(Self {
             stop,
+            handoff,
             thread,
             updates,
             gestures,
         })
     }
 
-    pub fn stop(&self) {
+    pub fn stop(&self, handoff: bool) {
+        if handoff {
+            self.handoff.cancel();
+        }
         self.stop.cancel();
     }
 
@@ -83,7 +110,12 @@ impl Worker {
     }
 }
 
-fn run(request: Request, report: &Reporter, stop: &CancellationToken) -> Result<(), String> {
+fn run(
+    request: Request,
+    report: &Reporter,
+    stop: &CancellationToken,
+    _handoff: &CancellationToken,
+) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -103,7 +135,35 @@ fn run(request: Request, report: &Reporter, stop: &CancellationToken) -> Result<
                 }
                 Ok(())
             }
-            Request::Connect(device, data) => ble::connect(device, &data, report, stop).await,
+            Request::Connect(device, data) => {
+                #[cfg(windows)]
+                let address = device.address;
+                #[cfg(windows)]
+                let result = ble::connect(device, &data, report, stop).await;
+                #[cfg(target_os = "macos")]
+                let result = ble::connect(device, &data, report, stop, _handoff).await;
+                #[cfg(windows)]
+                if _handoff.is_cancelled() {
+                    let verified = match ble::wait_for_disconnect(address).await {
+                        Ok(true) => Ok(()),
+                        Ok(false) => {
+                            if let Ok(instance) = crate::hid_node::find(address)
+                                && crate::hid_node::is_running(address, &instance) == Ok(true)
+                            {
+                                report.update(Update::WindowsInputAction(Some((address, crate::windows_handoff::Action::Pause))));
+                            }
+                            Err("xLeaptic 已释放蓝牙会话，Windows 仍连接着这枚戒指。请检查系统输入连接或其他正在使用戒指的应用。".into())
+                        }
+                        Err(e) => Err(e),
+                    };
+                    return combine(result, verified);
+                }
+                result
+            }
+            #[cfg(windows)]
+            Request::WindowsInput(address, action, data) => {
+                crate::windows_handoff::run(address, action, &data, report, stop).await
+            }
             Request::Listen => unreachable!(),
         }
     });

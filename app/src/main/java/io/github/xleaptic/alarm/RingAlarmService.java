@@ -65,7 +65,7 @@ public final class RingAlarmService extends Service {
         };
         RingClient client = new RingClient(this,listener);
         clients.put(address,client);
-        client.connect(address);
+        client.connectInBackground(this, address);
     }
 
     private void missed(String address, String reason) {

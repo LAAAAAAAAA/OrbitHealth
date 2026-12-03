@@ -39,7 +39,7 @@ use windows_future::IAsyncOperation;
 
 use crate::{
     protocol::{self, EVENT_MODE, Touch},
-    worker::{Reporter, Update},
+    worker::{Reporter, Update, combine},
 };
 
 const SERVICE: GUID = GUID::from_u128(0x6e40fff0_b5a3_f393_e0a9_e50e24dcca9e);
@@ -402,13 +402,44 @@ pub async fn connect(
     }
     .await;
 
+    let result = if stop.is_cancelled() { Ok(()) } else { result };
     let restored = link.restore().await;
-    match (result, restored) {
-        (_, Err(detail)) if stop.is_cancelled() => Err(detail),
-        (Err(error), Err(detail)) => Err(format!("{error} {detail}")),
-        (Ok(()), Err(detail)) => Err(detail),
-        (_, Ok(())) if stop.is_cancelled() => Ok(()),
-        (result, Ok(())) => result,
+    let released = link.release().await;
+    combine(combine(result, restored), released)
+}
+
+pub async fn is_connected(address: u64) -> Result<bool, String> {
+    let by_address = win(
+        "读取戒指设备标识",
+        BluetoothLEDevice::GetDeviceSelectorFromBluetoothAddress(address),
+    )?;
+    let connected = win(
+        "读取 Windows 连接状态",
+        BluetoothLEDevice::GetDeviceSelectorFromConnectionStatus(
+            BluetoothConnectionStatus::Connected,
+        ),
+    )?;
+    let query = HSTRING::from(format!("({by_address}) AND ({connected})"));
+    let devices = operation(
+        "查询 Windows 戒指连接",
+        DeviceInformation::FindAllAsyncAqsFilter(&query),
+        &CancellationToken::new(),
+        OP_TIMEOUT,
+    )
+    .await?;
+    Ok(win("读取 Windows 戒指连接", devices.Size())? != 0)
+}
+
+pub async fn wait_for_disconnect(address: u64) -> Result<bool, String> {
+    let deadline = Instant::now() + OP_TIMEOUT;
+    loop {
+        if !is_connected(address).await? {
+            return Ok(true);
+        }
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        time::sleep(Duration::from_millis(300)).await;
     }
 }
 
@@ -684,20 +715,44 @@ impl Link {
             }
         }
     }
-}
 
-impl Drop for Link {
-    fn drop(&mut self) {
-        if let Some((rx, token)) = &self.rx {
-            let _ = rx.RemoveValueChanged(*token);
+    async fn release(mut self) -> Result<(), String> {
+        let mut result = Ok(());
+        if let Some((rx, token)) = self.rx.take() {
+            if !self.lost.is_cancelled()
+                && self.device.ConnectionStatus().ok() == Some(BluetoothConnectionStatus::Connected)
+            {
+                let label = "关闭戒指通知";
+                result = operation(
+                    label,
+                    rx.WriteClientCharacteristicConfigurationDescriptorAsync(Descriptor::None),
+                    &CancellationToken::new(),
+                    OP_TIMEOUT,
+                )
+                .await
+                .and_then(|status| gatt_status(label, status));
+            }
+            result = combine(result, win("移除戒指通知", rx.RemoveValueChanged(token)));
         }
         if let Some(token) = self.connection_token {
-            let _ = self.device.RemoveConnectionStatusChanged(token);
+            result = combine(
+                result,
+                win(
+                    "移除连接状态订阅",
+                    self.device.RemoveConnectionStatusChanged(token),
+                ),
+            );
         }
-        if let Some(service) = &self.service {
-            let _ = service.Close();
+        self.tx = None;
+        if let Some(service) = self.service.take() {
+            let session = win("读取戒指 GATT 会话", service.Session());
+            result = combine(result, win("关闭戒指服务", service.Close()));
+            result = combine(
+                result,
+                session.and_then(|session| win("释放戒指 GATT 会话", session.Close())),
+            );
         }
-        let _ = self.device.Close();
+        combine(result, win("释放戒指连接", self.device.Close()))
     }
 }
 
