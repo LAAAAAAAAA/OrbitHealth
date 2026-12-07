@@ -58,9 +58,14 @@ public final class RingProtocol {
 
     public static byte[] serialRequest(int action, int days) {
         switch (action) {
-            case 39: return envelope(action, new byte[]{(byte) days, 1});
+            case 39:
+                // QRing-compatible sleep uses 0 for today and 0xff for all retained records.
+                return envelope(action, new byte[]{(byte) (days >= 7 ? 0xff : days - 1), 1});
             case 37:
-            case 42: return envelope(action, new byte[]{(byte) days});
+            case 42:
+                // Match the verified companion request. These firmware versions return
+                // their available history stream and the multi-frame collector applies the date.
+                return envelope(action, new byte[]{3});
             default: throw new IllegalArgumentException("Unknown serial action " + action);
         }
     }
@@ -102,6 +107,10 @@ public final class RingProtocol {
     public static int todaySteps(byte[] frame) {
         requireReply(frame, 72);
         return ((frame[1] & 255) << 16) | ((frame[2] & 255) << 8) | (frame[3] & 255);
+    }
+    /** One short SMS-style notification, matching the companion's verified empty-text packet. */
+    public static byte[] shortVibration() {
+        return command(114, 1, 1, 1, 'M', 's', 'g');
     }
 
     static void requireReply(byte[] frame, int opcode) {

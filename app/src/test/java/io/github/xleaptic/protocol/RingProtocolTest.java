@@ -16,7 +16,18 @@ public class RingProtocolTest {
         assertEquals((byte) 0xd8, clock[15]);
         byte[] hr = RingProtocol.historyRequest(21, ANCHOR.toLocalDate(), 1);
         assertArrayEquals(new byte[]{21, (byte) 0x80, 0x5f, 0x0f, 0x6b}, Arrays.copyOf(hr, 5));
-        assertArrayEquals(new byte[]{(byte) 0xbc, 39, 2, 0, (byte) 0xc2, 0x40, 7, 1}, RingProtocol.serialRequest(39, 7));
+        assertArrayEquals(RingProtocol.envelope(39, new byte[]{(byte) 0xff, 1}),
+                RingProtocol.serialRequest(39, 7));
+        assertArrayEquals(RingProtocol.envelope(39, new byte[]{0, 1}), RingProtocol.serialRequest(39, 1));
+    }
+
+    @Test public void legacyTemperatureAndOxygenUseVerifiedHistoryRequest() {
+        assertArrayEquals(RingProtocol.envelope(37, new byte[]{3}), RingProtocol.serialRequest(37, 1));
+        assertArrayEquals(RingProtocol.envelope(42, new byte[]{3}), RingProtocol.serialRequest(42, 1));
+    }
+
+    @Test public void shortReminderIsSingleNotificationNotFindDevice() {
+        assertArrayEquals(RingProtocol.command(114, 1, 1, 1, 'M', 's', 'g'), RingProtocol.shortVibration());
     }
 
     @Test public void singleRepliesFilterCorruptionAndSeparateDeviceErrors() {
@@ -112,18 +123,37 @@ public class RingProtocolTest {
         assertThrows(IllegalArgumentException.class, () -> serial.feed(temperature));
     }
 
-    @Test public void sleepAndNapRetainOvernightWakeDateAndStageDurations() {
-        for (int action : new int[]{39, 62}) {
-            // 23:55 to 00:05, four minutes deep and six minutes light.
-            byte[] payload = {1, 1, 8, (byte) 0x9b, 5, 5, 0, 3, 4, 2, 6};
-            List<Sample> stages = SerialHistory.decode(RingProtocol.envelope(action, payload), ANCHOR);
-            assertEquals(2, stages.size());
-            assertSample(stages.get(0), Sample.SLEEP, 1, 1435, 3);
-            assertEquals(stages.get(0).endMillis, stages.get(1).startMillis);
-            assertEquals(6 * 60_000L, stages.get(1).endMillis - stages.get(1).startMillis);
-            assertEquals(ANCHOR.toLocalDate(), stages.get(0).wakeDate);
-            assertEquals(ANCHOR.toLocalDate(), stages.get(1).wakeDate);
-        }
+    @Test public void nightSleepUsesWakeTimeMinusStageDurations() {
+        // 06:00–08:00: light 30, deep 60, REM 20 and awake 10 minutes.
+        byte[] payload = {1, 0, 12, 0x68, 1, (byte) 0xe0, 1,
+                2, 30, 3, 60, 4, 20, 5, 10};
+        List<Sample> stages = SerialHistory.decode(RingProtocol.envelope(39, payload), ANCHOR);
+        assertEquals(4, stages.size());
+        assertSample(stages.get(0), Sample.SLEEP, 0, 360, 2);
+        assertEquals(30 * 60_000L, stages.get(0).endMillis - stages.get(0).startMillis);
+        assertEquals(stages.get(0).endMillis, stages.get(1).startMillis);
+        assertEquals(60 * 60_000L, stages.get(1).endMillis - stages.get(1).startMillis);
+        assertEquals(4, (int) stages.get(2).value);
+        assertEquals(5, (int) stages.get(3).value);
+        assertEquals(ANCHOR.toLocalDate(), stages.get(0).wakeDate);
+    }
+
+    @Test public void overnightSleepUsesRecordMidnightAndNapUsesStartMinute() {
+        // Night: day-offset 1, wake 00:05, four deep + six light minutes.
+        byte[] night = {1, 1, 8, (byte) 0x9b, 5, 5, 0, 3, 4, 2, 6};
+        List<Sample> stages = SerialHistory.decode(RingProtocol.envelope(39, night), ANCHOR);
+        assertEquals(2, stages.size());
+        assertSample(stages.get(0), Sample.SLEEP, 2, 1435, 3);
+        assertEquals(ANCHOR.toLocalDate().minusDays(1), stages.get(0).wakeDate);
+        assertEquals(stages.get(0).endMillis, stages.get(1).startMillis);
+
+        // Nap: 10:00 start, light 20, unclassified gap 10, deep 20.
+        byte[] nap = {1, 0, 10, 0x58, 2, (byte) 0x94, 2, 2, 20, 0, 10, 3, 20};
+        List<Sample> napStages = SerialHistory.decode(RingProtocol.envelope(62, nap), ANCHOR);
+        assertEquals(3, napStages.size());
+        assertSample(napStages.get(0), Sample.SLEEP, 0, 600, 2);
+        assertEquals(0, (int) napStages.get(1).value);
+        assertEquals(ANCHOR.toLocalDate(), napStages.get(0).wakeDate);
     }
 
     private static void assertSample(Sample sample, String metric, int dayOffset, int minute, double value) {

@@ -30,6 +30,7 @@ public final class RingAlarmService extends Service {
             // Advance the schedule even when Bluetooth permission was revoked since setup.
             boolean due = PhoneAlarms.consume(this,address,index,intent.getLongExtra("due",-1));
             startForeground(SERVICE_ID, PhoneAlarms.notification(this,PhoneAlarms.CHANNEL,"正在向戒指发送震动提醒"));
+            if (index == SystemAlarms.SLOT) SystemAlarms.syncSaved(this);
             if (due && !clients.containsKey(address)) deliver(address);
         } catch (SecurityException | IllegalStateException e) {
             missed(address, e.getMessage());
@@ -39,6 +40,11 @@ public final class RingAlarmService extends Service {
     }
 
     private void deliver(String address) {
+        if (io.github.xleaptic.RingKeepAliveService.vibrate(this, address)) {
+            getSharedPreferences("alarm_delivery",MODE_PRIVATE).edit().remove(address).apply();
+            android.util.Log.i("XleapticAlarm","系统闹钟已通过常驻连接发送短震动");
+            return;
+        }
         RingClient.Listener listener = new RingClient.Listener() {
             private boolean sent;
             @Override public void onState(RingClient.State state, String detail) {
@@ -46,7 +52,7 @@ public final class RingAlarmService extends Service {
                 if (client == null) return;
                 if (state == RingClient.State.READY && !sent) {
                     sent = true;
-                    client.findRing();
+                    client.remindRing();
                 } else if (state == RingClient.State.IDLE || state == RingClient.State.READY) {
                     clients.remove(address);
                     if (state == RingClient.State.IDLE) {

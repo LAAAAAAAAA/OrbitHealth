@@ -1,7 +1,40 @@
-.gradle/
-.kotlin/
+# Android Studio / IDE
 .idea/
 *.iml
+.cxx/
+.externalNativeBuild/
+.navigation/
+captures/
+
+# Gradle and build output
+.gradle/
+**/build/
 local.properties
-build/
+
+# Kotlin (when enabled locally)
+.kotlin/
+
+# Signing material and local secrets
+*.jks
+*.keystore
+*.p12
+keystore.properties
+secrets.properties
+.env
+.env.*
+!.env.example
+google-services.json
+
+# Local validation notes, health-data exports and screenshots
+.local/
+*.db
+*.sqlite
+*.sqlite3
+
+# OS files
+.DS_Store
+**/.DS_Store
+Thumbs.db
+
+# Native desktop reference build
 /desktop/target/

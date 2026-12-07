@@ -33,6 +33,15 @@ final class SyncSettings {
     boolean collects(String ring) {
         return !ring.isEmpty() && ring.equals(ring()) && prefs.getBoolean(ring + ".collect", false);
     }
+    void ensureLocalCollection(String ring) {
+        if (ring == null || ring.isEmpty() || !ring.equals(ring())) return;
+        if (!prefs.contains(ring + ".collect") && !prefs.getBoolean(ring + ".user_disabled", false))
+            prefs.edit().putBoolean(ring + ".collect", true).apply();
+    }
+    void setLocalCollection(String ring, boolean enabled) {
+        prefs.edit().putBoolean(ring + ".collect", enabled)
+                .putBoolean(ring + ".user_disabled", !enabled).apply();
+    }
 
     boolean enabled(String ring, int target) {
         return collects(ring) && prefs.getBoolean(ring + ".target." + target, false);

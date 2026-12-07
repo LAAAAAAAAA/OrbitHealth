@@ -71,9 +71,9 @@ final class PcRelayDialog {
             code.setError("请输入电脑显示的 8 位数字配对码");
             return;
         }
-        if (Build.VERSION.SDK_INT >= 37 && activity.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        if (Build.VERSION.SDK_INT >= 37 && activity.checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK")
                 != PackageManager.PERMISSION_GRANTED) {
-            activity.requestPermissions(new String[]{Manifest.permission.ACCESS_LOCAL_NETWORK}, NETWORK_PERMISSION);
+            activity.requestPermissions(new String[]{"android.permission.ACCESS_LOCAL_NETWORK"}, NETWORK_PERMISSION);
             return;
         }
         session.startPcRelay(address, pairing);

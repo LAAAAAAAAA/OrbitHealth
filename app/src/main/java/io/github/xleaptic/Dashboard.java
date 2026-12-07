@@ -1,130 +1,140 @@
 package io.github.xleaptic;
 
-import android.app.AlertDialog;
-import android.content.Context;
-import android.graphics.Canvas;
-import android.graphics.Paint;
 import android.view.View;
-import android.widget.Button;
 import android.widget.LinearLayout;
-import android.widget.TextView;
 import io.github.xleaptic.protocol.Sample;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Locale;
+import java.util.function.Supplier;
+import java.util.function.BooleanSupplier;
 
 final class Dashboard {
-    private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm");
     static final String[] FIELDS = {Sample.HEART_RATE, Sample.HRV, Sample.SLEEP, Sample.STEPS,
             Sample.SPO2, Sample.PRESSURE, Sample.TEMPERATURE};
     static final String[] LABELS = {"心率", "心率变异性", "睡眠", "步数", "血氧", "压力", "温度"};
     static final String[] UNITS = {"bpm", "ms", "", "步", "%", "", "°C"};
+    private static final FitnessIconView.Kind[] ICONS = {FitnessIconView.Kind.HEART, FitnessIconView.Kind.HRV,
+            FitnessIconView.Kind.SLEEP, FitnessIconView.Kind.STEPS, FitnessIconView.Kind.OXYGEN,
+            FitnessIconView.Kind.STRESS, FitnessIconView.Kind.TEMPERATURE};
+    private static final int[] COLORS = {Ui.PINK, Ui.GREEN, Ui.BLUE, Ui.ORANGE, Ui.CYAN, Ui.PURPLE, Ui.ORANGE};
+    interface WorkoutLauncher { void open(View anchor); }
     final Ui ui;
-    Dashboard(Ui ui) { this.ui = ui; }
+    private final WorkoutLauncher workout;
+    private final Supplier<DayLog> currentDay;
+    private final Supplier<Sample> latestTemperature;
+    private final Runnable syncAll;
+    private final BooleanSupplier syncReady;
+    private final Supplier<String> syncStatus;
+    private final ActivityRingsPanel activityRings;
+    private final BodyStore bodyStore;
+    private final Runnable refresh;
+    Dashboard(Ui ui, WorkoutLauncher workout, Supplier<DayLog> currentDay, Supplier<Sample> latestTemperature,
+              Runnable syncAll, BooleanSupplier syncReady, Supplier<String> syncStatus,
+              BodyStore bodyStore, Supplier<BodyMetrics> currentBody, Runnable refresh) {
+        this.ui = ui; this.workout = workout; this.currentDay = currentDay; this.latestTemperature = latestTemperature;
+        this.syncAll = syncAll; this.syncReady = syncReady; this.syncStatus = syncStatus;
+        this.bodyStore = bodyStore; this.refresh = refresh;
+        this.activityRings = new ActivityRingsPanel(ui, bodyStore, currentBody);
+    }
 
-    void show(LinearLayout p, DayLog day, Runnable previous, Runnable next, Runnable pick,
-              Runnable device, Runnable health, Runnable intervals) {
-        LinearLayout dates = ui.row();
-        Button back = ui.button("‹", false, previous), forward = ui.button("›", false, next);
-        back.setContentDescription("前一天"); forward.setContentDescription("后一天");
-        dates.addView(back, ui.dp(48), ui.dp(48)); ui.gap(dates, 8);
-        Button date = ui.button(day.date.format(DateTimeFormatter.ofPattern("M月d日  EEEE", Locale.CHINA)), false, pick);
-        date.setContentDescription("选择日期，" + date.getText());
-        ui.flex(dates, date); ui.gap(dates, 8); dates.addView(forward, ui.dp(48), ui.dp(48));
-        ui.enable(forward, day.date.isBefore(java.time.LocalDate.now())); p.addView(dates); ui.gap(p, 16);
+    void show(LinearLayout p, DayLog day) {
+        p.setClipChildren(false); p.setClipToPadding(false);
+        activityRings.show(p, day, refresh);
 
-        LinearLayout card = ui.col(); card.setBackground(ui.shape(Ui.FOREST, 20)); ui.pad(card, 20, 18);
-        card.addView(ui.text("当日心率", 15, Ui.MINT, true));
-        List<Sample> hr = day.get(Sample.HEART_RATE);
-        if (hr.isEmpty()) {
-            ui.gap(card, 8);
-            card.addView(ui.text("暂无心率记录", 26, Ui.WHITE, true));
-            card.addView(ui.text(day.empty() ? "连接戒指后，可在设备页同步记录。" : "当天的其他指标见下方。", 14, 0xffd0ded2, false));
-        } else {
-            double min = Double.MAX_VALUE, max = 0;
-            for (Sample s : hr) { min = Math.min(min,s.value); max = Math.max(max,s.value); }
-            card.addView(ui.text(number(min) + " – " + number(max) + " bpm", 29, Ui.WHITE, true));
-            HeartPlot plot = new HeartPlot(ui.ctx, hr, min, max);
-            card.addView(plot, -1, ui.dp(62));
-            LinearLayout times = ui.row(); ui.flex(times, ui.text("00:00", 12, Ui.MINT, false));
-            times.addView(ui.text("24:00", 12, Ui.MINT, false)); card.addView(times);
-            ui.click(card, () -> detail(day, 0), Ui.FOREST, 20);
-        }
-        p.addView(card);
-        if (day.empty()) {
-            ui.gap(p, 12); p.addView(ui.button("前往设备", true, device));
-            return;
-        }
+        LinearLayout pair = ui.row(); pair.setClipChildren(false); pair.setClipToPadding(false);
+        pair.addView(stepsCard(day), new LinearLayout.LayoutParams(0, ui.dp(174), 1));
+        ui.gap(pair, 18); pair.addView(workoutCard(), new LinearLayout.LayoutParams(0, ui.dp(174), 1));
+        p.addView(pair); ui.gap(p, 18);
+
         ui.section(p, "健康指标");
-        for (int i = 1; i < FIELDS.length; i += 2) {
-            LinearLayout pair = ui.row(); p.addView(pair);
-            ui.flex(pair, tile(day, i)); ui.gap(pair, 10); ui.flex(pair, tile(day, i + 1)); ui.gap(p, 10);
+        int[] order = {0, 4, 6, 5, 1, 2};
+        for (int position = 0; position < order.length; position += 2) {
+            LinearLayout metrics = ui.row(); metrics.setClipChildren(false); metrics.setClipToPadding(false); p.addView(metrics);
+            ui.flex(metrics, tile(day, order[position])); ui.gap(metrics, 18);
+            ui.flex(metrics, tile(day, order[position + 1])); ui.gap(p, 18);
         }
-        ui.section(p, "导出当天记录");
-        p.addView(ui.button("写入 Health Connect", false, health));
-        ui.gap(p, 8); p.addView(ui.button("上传至 Intervals.icu", false, intervals));
+        ui.gap(p, 4); syncEntry(p);
+    }
+
+    private View workoutCard() {
+        boolean active = WorkoutStore.hasActive(ui.ctx);
+        LinearLayout start = ui.accentCard(); ui.pad(start, 16, 16);
+        start.setElevation(ui.dp(12)); start.setTranslationZ(ui.dp(4));
+        LinearLayout heading = ui.row();
+        heading.addView(new FitnessIconView(ui.ctx, FitnessIconView.Kind.WORKOUT, Ui.PINK), ui.dp(42), ui.dp(42));
+        ui.flex(heading, new View(ui.ctx)); heading.addView(ui.text("›", 27, Ui.INK, true));
+        start.addView(heading); ui.gap(start, 12);
+        start.addView(ui.display(active ? "运动进行中" : "开始运动", 22, Ui.INK)); ui.gap(start, 7);
+        start.addView(ui.text(active ? "查看计时与运动控制" : "记录时长、步数\n与运动心率", 12, Ui.MUTED, false));
+        ui.floatingClick(start, () -> workout.open(start)); return start;
+    }
+
+    private View stepsCard(DayLog day) {
+        LinearLayout steps = ui.floatingCard(); ui.pad(steps, 16, 16);
+        LinearLayout heading = ui.row();
+        heading.addView(new FitnessIconView(ui.ctx, FitnessIconView.Kind.STEPS, Ui.ORANGE), ui.dp(32), ui.dp(32));
+        ui.gap(heading, 8); heading.addView(ui.text("步数", 15, Ui.INK, true));
+        ui.flex(heading, new View(ui.ctx)); heading.addView(ui.text("›", 22, Ui.CYAN, false)); steps.addView(heading);
+        ui.gap(steps, 10);
+        if (day.steps() == null) {
+            steps.addView(ui.text("暂无数据", 25, Ui.INK, true));
+            steps.addView(ui.text("同步后显示趋势", 12, Ui.MUTED, false));
+        } else {
+            steps.addView(ui.text(day.steps() + " 步", 28, Ui.INK, true));
+            double distance = ActivityMath.distanceKm(day.steps(), bodyStore.height());
+            steps.addView(ui.text(String.format(Locale.CHINA, "%.2f 公里 · 估算", distance), 12, Ui.INK, true));
+            steps.addView(ui.text("当日累计", 11, Ui.CYAN, false));
+        }
+        ui.floatingClick(steps, () -> GlassDetailDialog.show(ui, steps, "步数",
+                content -> MetricDetail.show(ui, content, day, 3))); return steps;
+    }
+
+    private void syncEntry(LinearLayout p) {
+        LinearLayout sync = ui.floatingCard();
+        LinearLayout row = ui.row();
+        row.addView(new FitnessIconView(ui.ctx, FitnessIconView.Kind.SYNC, Ui.GREEN), ui.dp(44), ui.dp(44));
+        ui.gap(row, 12);
+        LinearLayout labels = ui.col();
+        labels.addView(ui.text("同步今天数据", 18, Ui.INK, true)); ui.gap(labels, 5);
+        labels.addView(ui.text("心率、血氧、温度、压力、HRV、睡眠和步数\n多天补拉请前往设备设置 · " + syncStatus.get(),
+                12, Ui.MUTED, false));
+        ui.flex(row, labels); row.addView(ui.text("›", 27, Ui.GREEN, false)); sync.addView(row);
+        sync.setContentDescription("同步今天数据。" + syncStatus.get());
+        ui.floatingClick(sync, syncAll); ui.enable(sync, syncReady.getAsBoolean());
+        p.addView(sync, new LinearLayout.LayoutParams(-1, -2));
     }
 
     private View tile(DayLog day, int i) {
-        LinearLayout c = ui.col(); ui.pad(c, 14, 14);
+        Sample latest = latestTemperature.get();
+        LinearLayout c = ui.floatingCard(); ui.pad(c, 16, 16); c.setMinimumHeight(ui.dp(118));
         String value = "—";
         if (i == 2 && day.sleepingSeconds() != null) {
-            long m = day.sleepingSeconds() / 60;
-            value = m / 60 + " 小时 " + m % 60 + " 分";
+            long m = day.sleepingSeconds() / 60; value = m / 60 + "h " + m % 60 + "m";
         } else if (i == 3 && day.steps() != null) value = String.valueOf(day.steps());
         else if (day.mean(FIELDS[i]) != null) value = number(day.mean(FIELDS[i]));
-        String label = LABELS[i] + (i == 1 || i >= 4 ? "均值" : "");
-        c.addView(ui.text(label, 14, Ui.MUTED, false)); ui.gap(c, 5);
-        c.addView(ui.text(value + ("—".equals(value) || UNITS[i].isEmpty() ? "" : " " + UNITS[i]), 19, Ui.INK, true));
-        if ("—".equals(value)) c.setBackground(ui.shape(Ui.WHITE, 14));
-        else ui.click(c, () -> detail(day, i), Ui.WHITE, 14);
-        return c;
+        boolean recentTemperature = i == 6 && "—".equals(value) && latest != null;
+        if (recentTemperature) value = number(latest.value);
+        LinearLayout label = ui.row();
+        FitnessIconView icon = new FitnessIconView(ui.ctx, ICONS[i], COLORS[i]);
+        label.addView(icon, ui.dp(28), ui.dp(28)); ui.gap(label, 8);
+        label.addView(ui.text(LABELS[i], 14, Ui.MUTED, true)); c.addView(label); ui.gap(c, 12);
+        LinearLayout valueRow = ui.row(); valueRow.addView(ui.text(value, 23, Ui.INK, true));
+        ui.flex(valueRow, new View(ui.ctx)); valueRow.addView(ui.text("›", 22, Ui.MUTED, false)); c.addView(valueRow);
+        if (!"—".equals(value) && !UNITS[i].isEmpty() && i != 3) c.addView(ui.text(UNITS[i], 11, Ui.MUTED, false));
+        if (recentTemperature) c.addView(ui.text("最近 · " + Instant.ofEpochMilli(latest.startMillis)
+                .atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("M月d日 HH:mm")), 10, Ui.MUTED, false));
+        ui.floatingClick(c, () -> GlassDetailDialog.show(ui, c, LABELS[i],
+                content -> MetricDetail.show(ui, content, currentDay.get(), i, latestTemperature.get()))); return c;
     }
 
     static String number(double d) {
         return d == Math.rint(d) ? String.valueOf(Math.round(d)) : String.format(Locale.ROOT, "%.1f", d);
     }
-    private static String time(long ms) { return Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).format(TIME); }
     static String stage(double v) {
         switch ((int) v) { case 2: return "浅睡"; case 3: return "深睡"; case 4: return "REM";
             case 5: return "清醒"; default: return "未分期"; }
     }
-    private void detail(DayLog day, int i) {
-        List<Sample> values = day.get(FIELDS[i]);
-        boolean dailyTotal = i == 3 && values.isEmpty();
-        if (dailyTotal) values = day.get(Sample.STEPS_TOTAL);
-        List<String> rows = new ArrayList<>();
-        for (Sample s : values) {
-            String span = dailyTotal ? "当日总数" : time(s.startMillis)
-                    + (s.endMillis > s.startMillis ? " – " + time(s.endMillis) : "");
-            rows.add(span + "     " + (i == 2 ? stage(s.value) : number(s.value) + " " + UNITS[i]));
-        }
-        new AlertDialog.Builder(ui.ctx).setTitle(LABELS[i] + " · " + day.date)
-                .setItems(rows.toArray(new String[0]), null).setPositiveButton("关闭", null).show();
-    }
 
-    private static final class HeartPlot extends View {
-        final List<Sample> data;
-        final double min, max;
-        final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        HeartPlot(Context c, List<Sample> data, double min, double max) {
-            super(c); this.data = data; this.min = min; this.max = max;
-            setContentDescription("心率散点图，共 " + data.size() + " 个样本");
-        }
-        @Override protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
-            float inset = 5 * getResources().getDisplayMetrics().density;
-            float h = getHeight() - 2 * inset, w = getWidth() - 2 * inset;
-            paint.setColor(0xff466b59); canvas.drawLine(inset, inset+h, w+inset, inset+h, paint);
-            paint.setColor(Ui.MINT);
-            for (Sample s : data) {
-                int minute = Instant.ofEpochMilli(s.startMillis).atZone(ZoneId.systemDefault()).toLocalTime().toSecondOfDay()/60;
-                float y = max==min ? .5f : (float)((s.value-min)/(max-min));
-                canvas.drawCircle(inset + w*minute/1440f, inset + h*(1f-y), inset*.6f, paint);
-            }
-        }
-    }
 }

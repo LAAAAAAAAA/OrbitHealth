@@ -4,6 +4,7 @@ import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.util.Log;
 
 import java.time.LocalDate;
 import java.time.ZonedDateTime;
@@ -24,9 +25,11 @@ import io.github.xleaptic.protocol.DeviceCommands.Alarm;
 import io.github.xleaptic.protocol.AlarmTable;
 import io.github.xleaptic.protocol.HistoryReply;
 import io.github.xleaptic.protocol.Monitoring;
+import io.github.xleaptic.protocol.ManualMeasurement;
 import io.github.xleaptic.protocol.Monitoring.Metric;
 import io.github.xleaptic.protocol.Gesture;
 import io.github.xleaptic.protocol.RingTouch;
+import io.github.xleaptic.protocol.RealTimeHeartRate;
 import io.github.xleaptic.protocol.RingProtocol;
 import io.github.xleaptic.protocol.Sample;
 import io.github.xleaptic.protocol.SerialHistory;
@@ -83,6 +86,10 @@ public final class RingClient {
         void onDevice(Discovery device);
         void onBattery(int percent);
         default void onGesture(Gesture gesture) {}
+        default void onRealTimeHeartRate(int bpm) {}
+        default void onRealTimeState(String detail) {}
+        default void onManualMeasurement(ManualMeasurement.Metric metric, double value) {}
+        default void onManualMeasurementState(ManualMeasurement.Metric metric, String detail) {}
         void onSyncResult(List<Sample> samples, boolean complete, String detail);
     }
 
@@ -124,7 +131,16 @@ public final class RingClient {
     private long connectionId;
     private boolean alarmSlotsRejected;
     private final RingTouch touch = new RingTouch();
+    // 0=off, 1=start write in flight, 2=streaming, 3=stopping/awaiting final result.
+    private int realTimeMode, lastMeasurementRaw;
+    private ManualMeasurement.Metric realTimeMetric;
+    private boolean stopRequested;
+    private final Runnable measurementStopTimeout = () -> finishMeasurementStop("未收到测量结果，请重新测量");
     private final Runnable finishTaps = this::flushTaps;
+    private Request quietRequest;
+    private final Runnable serialQuiet = () -> {
+        if (active != null && active == quietRequest && !responseDone) finishReply(null);
+    };
 
     private void flushTaps() { touch.flush(listener::onGesture); }
 
@@ -219,7 +235,13 @@ public final class RingClient {
     }
 
     private void reset() {
+        boolean measuring = realTimeMode != 0;
+        ManualMeasurement.Metric interruptedMetric = realTimeMetric;
+        realTimeMode = 0; realTimeMetric = null; lastMeasurementRaw = 0;
+        stopRequested = false;
         main.removeCallbacks(timeout);
+        main.removeCallbacks(measurementStopTimeout);
+        main.removeCallbacks(serialQuiet); quietRequest = null;
         active = null;
         queue.clear();
         collected = null;
@@ -228,14 +250,72 @@ public final class RingClient {
         afterBatch = null;
         keepSyncing = null;
         onBatchAborted = null;
+        if (measuring) notifyMeasurementState(interruptedMetric, "即时测量已中断");
     }
 
     public void sync(int days) {
         sync(days, () -> true);
     }
+    public boolean isRealTimeActive() { return realTimeMode != 0; }
+    public ManualMeasurement.Metric currentMeasurement() { return realTimeMetric; }
+    public boolean startRealTimeHeartRate() { return startMeasurement(ManualMeasurement.Metric.HEART_RATE); }
+    public boolean startMeasurement(ManualMeasurement.Metric metric) {
+        if (state != State.READY || realTimeMode != 0 || active != null) return false;
+        try {
+            stopRequested = false; realTimeMetric = metric; lastMeasurementRaw = 0;
+            realTimeMode = 1; status(State.SYNCING, "正在启动即时" + metric.label);
+            notifyMeasurementState(metric, "正在启动即时测量…");
+            if (!link.write(false, ManualMeasurement.start(metric))) {
+                realTimeMode = 0; realTimeMetric = null; status(State.READY, "即时测量启动失败");
+                notifyMeasurementState(metric, "即时测量启动失败"); return false;
+            }
+            return true;
+        } catch (SecurityException ex) { abort("蓝牙权限已撤销"); return false; }
+    }
+    public void stopRealTimeHeartRate() { stopMeasurement(); }
+    public void stopMeasurement() {
+        if (realTimeMode == 0 || realTimeMode == 3) return;
+        if (realTimeMode == 1) {
+            stopRequested = true;
+            notifyMeasurementState(realTimeMetric, "正在停止即时测量…");
+            return;
+        }
+        writeRealTimeStop();
+    }
+    private void writeRealTimeStop() {
+        try {
+            stopRequested = false;
+            ManualMeasurement.Metric metric = realTimeMetric;
+            realTimeMode = 3; status(State.SYNCING, "正在停止即时" + metric.label);
+            if (!link.write(false, ManualMeasurement.stop(metric, lastMeasurementRaw))) {
+                realTimeMode = 0; realTimeMetric = null; status(State.READY, "即时测量已停止");
+                notifyMeasurementState(metric, "测量已停止");
+            } else if (metric != ManualMeasurement.Metric.HEART_RATE)
+                main.postDelayed(measurementStopTimeout, 6000);
+        } catch (SecurityException ex) { abort("蓝牙权限已撤销"); }
+    }
+    private void finishMeasurementStop(String failure) {
+        if (realTimeMode != 3) return;
+        main.removeCallbacks(measurementStopTimeout);
+        ManualMeasurement.Metric metric = realTimeMetric;
+        realTimeMode = 0; realTimeMetric = null; lastMeasurementRaw = 0;
+        status(State.READY, failure == null ? "即时测量已停止" : failure);
+        notifyMeasurementState(metric, failure == null ? "测量已停止" : failure);
+    }
+    private void deliverMeasurement(ManualMeasurement.Reading reading) {
+        lastMeasurementRaw = reading.raw;
+        if (reading.metric == ManualMeasurement.Metric.HEART_RATE)
+            listener.onRealTimeHeartRate((int) reading.value);
+        else listener.onManualMeasurement(reading.metric, reading.value);
+    }
+    private void notifyMeasurementState(ManualMeasurement.Metric metric, String detail) {
+        if (metric == null) return;
+        if (metric == ManualMeasurement.Metric.HEART_RATE) listener.onRealTimeState(detail);
+        else listener.onManualMeasurementState(metric, detail);
+    }
 
     public void sync(int days, BooleanSupplier keepSyncing) {
-        if (state != State.READY) return;
+        if (state != State.READY || realTimeMode != 0) return;
         if (days < 1 || days > 7) throw new IllegalArgumentException("days must be 1..7");
         this.keepSyncing = keepSyncing;
         ZonedDateTime now = ZonedDateTime.now();
@@ -288,9 +368,6 @@ public final class RingClient {
 
     private void serial(String label, int action, int days, ZonedDateTime now) {
         SerialHistory decoder = new SerialHistory();
-        LocalDate first = now.toLocalDate().minusDays(days - 1L);
-        long from = first.atStartOfDay(now.getZone()).toInstant().toEpochMilli();
-        long until = now.toLocalDate().plusDays(1).atStartOfDay(now.getZone()).toInstant().toEpochMilli();
         queue.add(new Request(label, true, RingProtocol.serialRequest(action, days), 20000, new Response() {
             boolean mainSeen, napSeen;
 
@@ -298,28 +375,57 @@ public final class RingClient {
                 for (byte[] frame : decoder.feed(chunk)) {
                     int code = frame[1] & 255;
                     if (code != action && !(action == 39 && code == 62)) continue;
-                    for (Sample s : SerialHistory.decode(frame, now)) {
-                        boolean withinRange = s.wakeDate == null
-                                ? s.startMillis >= from && s.startMillis < until
-                                : !s.wakeDate.isBefore(first) && !s.wakeDate.isAfter(now.toLocalDate());
-                        if (withinRange) collected.add(s);
-                    }
+                    // Some firmware includes the latest previous-day frame even for a one-day request.
+                    collected.addAll(SerialHistory.decode(frame, now));
                     mainSeen |= code == action;
                     napSeen |= code == 62;
+                    if (action != 39) {
+                        // Temperature can be split into several day frames. Finish after a quiet
+                        // period instead of dropping every frame after the first one.
+                        quietRequest = active;
+                        main.removeCallbacks(serialQuiet);
+                        main.postDelayed(serialQuiet, 1200);
+                    }
                 }
-                return mainSeen && (action != 39 || napSeen);
+                return action == 39 && mainSeen && napSeen;
             }
         }));
     }
 
     public void findRing() {
-        if (state != State.READY) return;
+        if (state != State.READY || realTimeMode != 0) return;
         success = "已发送戒指震动指令";
         enqueue("寻找戒指", RingProtocol.command(80, 0x55, 0xaa), 5000, null);
         next();
     }
+    /** Queued short pulse for background reminders; completion returns the client to READY. */
+    public void remindRing() {
+        if (state != State.READY || realTimeMode != 0) return;
+        success = "已发送戒指短震动提醒";
+        enqueue("戒指短震动提醒", RingProtocol.shortVibration(), 5000, null);
+        next();
+    }
 
-    long readyConnection() {
+    /** One short notification pulse; distinct from the sustained find-ring motor command. */
+    public boolean vibrateRing() {
+        if (state != State.READY) return false;
+        try {
+            if (realTimeMode == 1 || realTimeMode == 3) return false;
+            return link.write(false, RingProtocol.shortVibration());
+        } catch (SecurityException ex) { abort("蓝牙权限已撤销"); return false; }
+    }
+
+    public void readBattery() {
+        if (state != State.READY) return;
+        success = link.hasSerial() ? "戒指已连接" : "戒指已连接，睡眠、血氧和体温通道不可用";
+        enqueue("读取电量", RingProtocol.command(3), 5000, frame -> {
+            listener.onBattery(RingProtocol.battery(frame));
+            return true;
+        });
+        next();
+    }
+
+    public long readyConnection() {
         return state == State.READY ? connectionId : -1;
     }
 
@@ -441,8 +547,8 @@ public final class RingClient {
         next();
     }
 
-    void readMonitoring(Consumer<EnumMap<Metric, Monitoring>> show) {
-        if (state != State.READY) return;
+    public void readMonitoring(Consumer<EnumMap<Metric, Monitoring>> show) {
+        if (state != State.READY || realTimeMode != 0) return;
         EnumMap<Metric, Monitoring> settings = new EnumMap<>(Metric.class);
         for (Metric metric : Metric.values()) enqueue("读取" + metric.label + "设置", metric.read(), 3000, frame -> {
             if (!metric.isReply(frame, 1)) return false;
@@ -455,7 +561,11 @@ public final class RingClient {
     }
 
     void writeMonitoring(Monitoring original, boolean on, int interval) {
-        if (state != State.READY) return;
+        writeMonitoring(original, on, interval, null);
+    }
+    public void writeMonitoring(Monitoring original, boolean on, int interval, Consumer<Boolean> done) {
+        if (state != State.READY || realTimeMode != 0) return;
+        boolean[] verified = {false};
         Metric metric = original.metric;
         enqueue("设置" + metric.label, original.write(on, interval), 3000, frame -> metric.isReply(frame, 2));
         enqueue("核对" + metric.label, metric.read(), 3000, frame -> {
@@ -466,10 +576,12 @@ public final class RingClient {
             } else if (original.interval != interval && actual.interval != interval) {
                 String value = actual.interval == 0 ? "设备未报告间隔" : "设备返回 " + actual.interval + " " + metric.unit;
                 failures.add(metric.label + "间隔未确认（" + value + "）");
-            }
+            } else verified[0] = true;
             return true;
         });
         success = "已回读确认" + metric.label + "设置";
+        afterBatch = () -> { if (done != null) done.accept(verified[0]); };
+        onBatchAborted = () -> { if (done != null) done.accept(false); };
         next();
     }
 
@@ -479,6 +591,7 @@ public final class RingClient {
 
     private void next() {
         main.removeCallbacks(timeout);
+        main.removeCallbacks(serialQuiet); quietRequest = null;
         if (keepSyncing != null && !keepSyncing.getAsBoolean()) {
             finishBatch("后台采集已停止", false);
             return;
@@ -515,12 +628,49 @@ public final class RingClient {
     }
 
     void written() {
+        if (realTimeMode == 1) {
+            if (stopRequested) writeRealTimeStop();
+            else {
+                realTimeMode = 2; status(State.READY, "即时" + realTimeMetric.label + "测量中");
+                notifyMeasurementState(realTimeMetric, "正在测量，请保持戒指贴合手指");
+            }
+            return;
+        }
+        if (realTimeMode == 3) {
+            if (realTimeMetric == ManualMeasurement.Metric.HEART_RATE) finishMeasurementStop(null);
+            else notifyMeasurementState(realTimeMetric, "正在读取最终测量结果…");
+            return;
+        }
         if (active == null) return;
         writeDone = true;
         if (responseDone) next();
     }
 
     void received(boolean serial, byte[] data) {
+        if (!serial && realTimeMode != 0)
+            Log.i("OrbitMeasurement", "RX mode=" + realTimeMode + " " + Arrays.toString(data));
+        if (!serial && realTimeMode == 2 && RingProtocol.matches(data, 105)
+                && realTimeMetric != null && (data[1] & 255) == realTimeMetric.type) {
+            int error = RingProtocol.errorCode(data);
+            if (error >= 0) {
+                ManualMeasurement.Metric metric = realTimeMetric;
+                realTimeMode = 0; realTimeMetric = null; status(State.READY, "戒指拒绝即时测量");
+                notifyMeasurementState(metric, "当前固件拒绝了测量命令（0x" + Integer.toHexString(error) + "）");
+                return;
+            }
+            ManualMeasurement.Reading reading = ManualMeasurement.parse(data);
+            if (reading != null && reading.valid) deliverMeasurement(reading);
+            return;
+        }
+        if (!serial && realTimeMode == 3 && RingProtocol.matches(data, 106)
+                && realTimeMetric != null && (data[1] & 255) == realTimeMetric.type) {
+            ManualMeasurement.Reading reading = ManualMeasurement.parseStopped(data);
+            if (reading != null && reading.valid) {
+                deliverMeasurement(reading);
+                finishMeasurementStop(null);
+            } else finishMeasurementStop("戒指未返回有效测量结果，请重新测量");
+            return;
+        }
         if (!serial && (state == State.READY || state == State.SYNCING)) {
             int event = RingTouch.buttonEvent(data);
             if (event != 0) {

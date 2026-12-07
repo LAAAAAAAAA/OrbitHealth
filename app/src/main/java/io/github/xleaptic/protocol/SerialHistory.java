@@ -94,8 +94,10 @@ public final class SerialHistory {
     }
 
     private static void sleep(byte[] frame, ZonedDateTime anchor, List<Sample> samples) {
-        // The first payload byte precedes the variable-length day records.
-        for (int p = 7; p < frame.length;) {
+        int action = frame[1] & 255;
+        int records = frame[6] & 255;
+        int p = 7;
+        for (int record = 0; record < records; record++) {
             if (p + 2 > frame.length) throw new IllegalArgumentException("Truncated sleep day header");
             int length = frame[p + 1] & 255;
             int next = p + 2 + length;
@@ -104,18 +106,25 @@ public final class SerialHistory {
             LocalDate day = anchor.toLocalDate().minusDays(frame[p] & 255);
             int startMinute = RingProtocol.le16(frame, p + 2);
             int endMinute = RingProtocol.le16(frame, p + 4);
-            if (startMinute >= 1440 || endMinute > 1440) throw new IllegalArgumentException("Invalid sleep window");
-            LocalDate wakeDate = endMinute <= startMinute || endMinute == 1440 ? day.plusDays(1) : day;
-            long start = localMillis(day, startMinute, anchor);
+            if (startMinute > 2880 || endMinute > 2880) throw new IllegalArgumentException("Invalid sleep window");
+            int stageMinutes = 0;
+            for (int s = p + 6; s < next; s += 2) stageMinutes += frame[s + 1] & 255;
+            long end = localMillis(day, endMinute, anchor);
+            // Night records anchor at their wake time. Nap records anchor at their start time.
+            long start = action == 39 ? end - stageMinutes * 60_000L : localMillis(day, startMinute, anchor);
+            if (end < start) throw new IllegalArgumentException("Sleep end precedes start");
+            LocalDate wakeDate = day.plusDays(endMinute / 1440);
+            long cursor = start;
             for (int s = p + 6; s < next; s += 2) {
                 int stage = frame[s] & 255;
                 if (stage < 2 || stage > 5) stage = 0;
-                long end = start + (frame[s + 1] & 255) * 60_000L;
-                if (end > start && end <= anchor.toInstant().toEpochMilli())
-                    samples.add(new Sample(Sample.SLEEP, start, end, stage, wakeDate));
-                start = end;
+                long stageEnd = Math.min(end, cursor + (frame[s + 1] & 255) * 60_000L);
+                if (stageEnd > cursor && stageEnd <= anchor.toInstant().toEpochMilli())
+                    samples.add(new Sample(Sample.SLEEP, cursor, stageEnd, stage, wakeDate));
+                cursor = stageEnd;
             }
             p = next;
         }
+        if (p != frame.length) throw new IllegalArgumentException("Trailing sleep payload");
     }
 }

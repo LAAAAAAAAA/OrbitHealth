@@ -163,8 +163,10 @@ final class GesturePanel {
             java.util.function.Consumer<Boolean> done = ok -> {
                 if (ok) {
                     SharedPreferences.Editor edit = preferences.edit();
-                    if (enabling) edit.putBoolean(address + ".enabled", true);
-                    else edit.remove(address + ".enabled").remove(address + ".previous");
+                    if (enabling) edit.putBoolean(address + ".enabled", true)
+                            .putBoolean(address + ".user_disabled", false);
+                    else edit.remove(address + ".enabled").remove(address + ".previous")
+                            .putBoolean(address + ".user_disabled", true);
                     edit.apply();
                 }
                 session.setChangingMode(false);

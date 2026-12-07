@@ -12,10 +12,12 @@ import java.util.Map;
 final class DayLog {
     final LocalDate date;
     final List<Long> sleepStarts = new ArrayList<>();
+    private final List<Sample> chronological;
     private final Map<String, List<Sample>> series = new HashMap<>();
 
     DayLog(LocalDate date, List<Sample> chronological) {
         this.date = date;
+        this.chronological = new ArrayList<>(chronological);
         for (Sample s : chronological) {
             List<Sample> list = series.computeIfAbsent(s.metric, key -> new ArrayList<>());
             if (Sample.SLEEP.equals(s.metric)) sleepStarts.add(s.startMillis);
@@ -43,6 +45,28 @@ final class DayLog {
         return sum / values.size();
     }
 
+    /** Keep workout heart rate in its workout report instead of the all-day heart metric. */
+    DayLog excludingWorkoutHeartRate(List<WorkoutStore.Record> records, WorkoutStore.Active active, long now) {
+        if ((records == null || records.isEmpty()) && active == null) return this;
+        List<Sample> filtered = new ArrayList<>(chronological.size());
+        for (Sample sample : chronological) {
+            if (Sample.HEART_RATE.equals(sample.metric)
+                    && isWorkoutTime(sample.startMillis, records, active, now)) continue;
+            filtered.add(sample);
+        }
+        return filtered.size() == chronological.size() ? this : new DayLog(date, filtered);
+    }
+
+    private static boolean isWorkoutTime(long time, List<WorkoutStore.Record> records,
+                                         WorkoutStore.Active active, long now) {
+        if (active != null && time >= active.started && time <= now) return true;
+        if (records != null) {
+            for (WorkoutStore.Record record : records)
+                if (time >= record.start && time <= record.end) return true;
+        }
+        return false;
+    }
+
     Long steps() {
         List<Sample> detail = get(Sample.STEPS);
         if (!detail.isEmpty()) {
@@ -54,11 +78,24 @@ final class DayLog {
         return total.isEmpty() ? null : Math.round(total.get(total.size() - 1).value);
     }
 
+    List<Sample> cumulativeSteps() {
+        List<Sample> detail = get(Sample.STEPS);
+        if (detail.isEmpty()) return get(Sample.STEPS_TOTAL);
+        List<Sample> result = new ArrayList<>();
+        long total = 0;
+        for (Sample sample : detail) {
+            total += Math.max(0, Math.round(sample.value));
+            result.add(new Sample(Sample.STEPS, sample.startMillis, sample.endMillis, total));
+        }
+        return result;
+    }
+
     Long sleepingSeconds() {
         List<Sample> sleep = get(Sample.SLEEP);
         if (sleep.isEmpty()) return null;
         long duration = 0;
-        for (Sample s : sleep) if ((int) s.value != 5) duration += s.endMillis - s.startMillis;
+        for (Sample s : sleep) if ((int) s.value >= 2 && (int) s.value <= 4)
+            duration += s.endMillis - s.startMillis;
         return duration / 1000;
     }
 
@@ -70,7 +107,8 @@ final class DayLog {
             while (stage < sleep.size() && sleep.get(stage).endMillis <= h.startMillis) stage++;
             if (stage == sleep.size()) break;
             Sample s = sleep.get(stage);
-            if (s.startMillis <= h.startMillis && (int) s.value != 5) { sum += h.value; count++; }
+            int stageValue = (int) s.value;
+            if (s.startMillis <= h.startMillis && stageValue >= 2 && stageValue <= 4) { sum += h.value; count++; }
         }
         return count == 0 ? null : sum / count;
     }

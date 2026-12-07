@@ -64,6 +64,21 @@ public final class PhoneAlarms {
         schedule(c, address, alarm, null);
     }
 
+    /** Mirror a system clock alarm without creating another visible system alarm-clock entry. */
+    @SuppressLint("ScheduleExactAlarm")
+    public static void scheduleExact(Context c, String address, int index, long triggerAtMillis) {
+        if (!canSchedule(c)) throw new SecurityException("需要允许设置闹钟和提醒");
+        PendingIntent pending = intent(c, address, index, triggerAtMillis);
+        c.getSystemService(AlarmManager.class).setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pending);
+        ZonedDateTime target = java.time.Instant.ofEpochMilli(triggerAtMillis).atZone(java.time.ZoneId.systemDefault());
+        try {
+            JSONObject record = new JSONObject().put("enabled", true).put("hour", target.getHour())
+                    .put("minute", target.getMinute()).put("days", 0).put("due", triggerAtMillis)
+                    .put("date", target.toLocalDate().toString()).put("system", true);
+            store(c).edit().putString(key(address, index), record.toString()).apply();
+        } catch (JSONException ex) { throw new IllegalStateException(ex); }
+    }
+
     @SuppressLint("ScheduleExactAlarm")
     private static void schedule(Context c, String address, Alarm alarm, LocalDate once) {
         ZonedDateTime target = null;
@@ -109,6 +124,12 @@ public final class PhoneAlarms {
             int index = Integer.parseInt(key.substring(split+1));
             Alarm a = read(c,mac,index);
             if (!a.enabled) continue;
+            if (entry(c, mac, index).optBoolean("system")) {
+                long due = entry(c, mac, index).optLong("due");
+                if (due > System.currentTimeMillis()) scheduleExact(c, mac, index, due);
+                else remove(c, mac, index);
+                continue;
+            }
             String date = entry(c,mac,index).optString("date", "");
             schedule(c, mac, a, date.isEmpty() ? null : LocalDate.parse(date));
         }

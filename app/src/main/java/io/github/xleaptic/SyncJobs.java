@@ -19,16 +19,14 @@ final class SyncJobs {
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
         if (settings.collects(ring)) schedule(context, scheduler, settings, ring, CAPTURE, 0);
         else scheduler.cancel(CAPTURE);
-        if (!matches(scheduler.getPendingJob(HEALTH), ring) || !settings.enabled(ring, RingStore.HEALTH))
-            scheduler.cancel(HEALTH);
-        if (!matches(scheduler.getPendingJob(INTERVALS), ring) || !settings.enabled(ring, RingStore.INTERVALS))
-            scheduler.cancel(INTERVALS);
+        scheduler.cancel(HEALTH);
+        scheduler.cancel(INTERVALS);
     }
 
     static synchronized void requestExports(Context context, SyncSettings settings, String ring) {
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
-        if (settings.enabled(ring, RingStore.HEALTH)) schedule(context, scheduler, settings, ring, HEALTH, RingStore.HEALTH);
-        if (settings.enabled(ring, RingStore.INTERVALS) && !settings.rejectedKey(ring)) schedule(context, scheduler, settings, ring, INTERVALS, RingStore.INTERVALS);
+        scheduler.cancel(HEALTH);
+        scheduler.cancel(INTERVALS);
     }
 
     private static boolean matches(JobInfo pending, String ring) {
@@ -42,7 +40,7 @@ final class SyncJobs {
         extras.putString(RING, ring);
         JobInfo.Builder builder = new JobInfo.Builder(id, new ComponentName(context, SyncJob.class))
                 .setPersisted(true).setExtras(extras);
-        if (id == CAPTURE) builder.setPeriodic(TimeUnit.HOURS.toMillis(1));
+        if (id == CAPTURE) builder.setPeriodic(TimeUnit.MINUTES.toMillis(15));
         else {
             builder.setMinimumLatency(TimeUnit.SECONDS.toMillis(5))
                     .setBackoffCriteria(TimeUnit.MINUTES.toMillis(15), JobInfo.BACKOFF_POLICY_EXPONENTIAL);

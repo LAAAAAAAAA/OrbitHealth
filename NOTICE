@@ -1,0 +1,22 @@
+Orbit Health / 星环健康
+Copyright 2026 Orbit Health contributors
+
+This application is derived from xLeaptic v0.3.1:
+https://github.com/uiharuayako/xleaptic
+
+Original xLeaptic code is licensed under the Apache License, Version 2.0.
+The Bluetooth protocol, ring synchronization, local ring store and export foundations
+are retained or adapted. The Orbit Health interface, navigation motion, body-composition
+store, fusion snapshot, local brief and assistant integration are modifications/additions.
+
+xLeaptic is not affiliated with or endorsing this application. Leaptic is a separate
+hardware/service brand; this project is an independent client and not an official app.
+See LICENSE for the Apache License, Version 2.0.
+
+Mi Body Composition Scale 2 reception uses the standard 0x181B advertisement
+format. Protocol behavior was cross-checked against the public xiaomi_mi_scale
+project (MIT): https://github.com/lolouk44/xiaomi_mi_scale
+No cloud credentials or vendor account are required for broadcast reception.
+The 13-byte MIBFS frame layout was also verified against the openScale project
+(GPL-3.0 protocol reference): https://github.com/oliexdev/openScale
+Only protocol facts were reimplemented; openScale source code is not bundled.

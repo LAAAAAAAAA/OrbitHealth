@@ -8,13 +8,18 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+import io.github.xleaptic.RingStore;
 import io.github.xleaptic.protocol.Monitoring;
+import io.github.xleaptic.protocol.Sample;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import io.github.xleaptic.protocol.Monitoring.Metric;
 
 public final class MonitoringDialog {
     private MonitoringDialog() {}
 
-    public static void show(Activity activity, RingClient ring) {
+    public static void show(Activity activity, RingClient ring, RingStore store, String address) {
         long connection = ring.readyConnection();
         if (connection < 0) return;
         ring.readMonitoring(settings -> {
@@ -24,19 +29,59 @@ public final class MonitoringDialog {
             for (int i = 0; i < metrics.length; i++) {
                 Monitoring item = settings.get(metrics[i]);
                 rows[i] = metrics[i].label + "　";
-                if (item == null) { rows[i] += "读取失败"; continue; }
+                if (item == null) { rows[i] += "读取失败 · 无法判断运行状态"; continue; }
                 rows[i] += item.enabled ? "开启" : "关闭";
                 if (item.minimum == 0) rows[i] += " · 固件定频";
                 else if (item.interval > 0) rows[i] += " · " + item.interval + " " + item.metric.unit;
                 else rows[i] += " · 间隔未报告";
+                if (item.enabled) rows[i] += "\n" + sampling(store, address, metrics[i], item);
             }
-            new AlertDialog.Builder(activity).setTitle("选择监测项目").setItems(rows, (d, i) -> {
-                Monitoring item = settings.get(metrics[i]);
-                if (item == null) {
-                    Toast.makeText(activity, "未能读取此项设置，请重新连接后再试", Toast.LENGTH_LONG).show();
-                } else edit(activity, ring, connection, item);
-            }).setNegativeButton("关闭", null).show();
+            LinearLayout list = new LinearLayout(activity);
+            list.setOrientation(LinearLayout.VERTICAL);
+            int pad = Math.round(18 * activity.getResources().getDisplayMetrics().density);
+            list.setPadding(pad, 0, pad, 0);
+            TextView note = new TextView(activity);
+            note.setText("最近采样只反映当前状态；长期稳定需跨至少两个采样周期持续观察。");
+            note.setPadding(0, pad / 2, 0, pad / 2); list.addView(note);
+            for (int i = 0; i < metrics.length; i++) {
+                final int index = i;
+                android.widget.Button row = new android.widget.Button(activity);
+                row.setText(rows[i]); row.setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
+                row.setOnClickListener(v -> {
+                    Monitoring item = settings.get(metrics[index]);
+                    if (item == null) Toast.makeText(activity, "未能读取此项设置，请重新连接后再试", Toast.LENGTH_LONG).show();
+                    else edit(activity, ring, connection, item);
+                });
+                list.addView(row, new LinearLayout.LayoutParams(-1, -2));
+            }
+            android.widget.ScrollView scroll = new android.widget.ScrollView(activity); scroll.addView(list);
+            new AlertDialog.Builder(activity).setTitle("监测项目与运行状态").setView(scroll)
+                    .setNegativeButton("关闭", null).show();
         });
+    }
+
+    private static String sampling(RingStore store, String address, Metric metric, Monitoring item) {
+        String field;
+        switch (metric) {
+            case HEART_RATE: field = Sample.HEART_RATE; break;
+            case HRV: field = Sample.HRV; break;
+            case OXYGEN: field = Sample.SPO2; break;
+            case PRESSURE: field = Sample.PRESSURE; break;
+            case TEMPERATURE: field = Sample.TEMPERATURE; break;
+            default: throw new AssertionError(metric);
+        }
+        Long latest = store.latestSample(address, field);
+        if (latest == null) return "已开启 · 暂无采样，需继续观察";
+        long age = Math.max(0, System.currentTimeMillis() - latest);
+        String time = Instant.ofEpochMilli(latest).atZone(ZoneId.systemDefault())
+                .format(DateTimeFormatter.ofPattern("MM-dd HH:mm"));
+        String freshness;
+        if (metric == Metric.PRESSURE || item.interval <= 0) freshness = "最近有采样，周期未确认";
+        else {
+            long unit = metric == Metric.TEMPERATURE ? 1000L : 60000L;
+            freshness = age <= Math.max(unit, item.interval * unit * 2L) ? "当前周期内有数据" : "采样可能滞后";
+        }
+        return "最近 " + time + " · " + (age / 60000) + " 分钟前 · " + freshness;
     }
 
     private static void edit(Activity activity, RingClient ring, long connection, Monitoring item) {

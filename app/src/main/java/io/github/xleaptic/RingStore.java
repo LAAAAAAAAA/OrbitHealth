@@ -19,7 +19,7 @@ import java.util.TreeSet;
 
 import io.github.xleaptic.protocol.Sample;
 
-final class RingStore extends SQLiteOpenHelper {
+public final class RingStore extends SQLiteOpenHelper {
     static final int HEALTH = 1, INTERVALS = 2;
 
     RingStore(Context context) { super(context, "ring.db", null, 2); }
@@ -197,6 +197,33 @@ final class RingStore extends SQLiteOpenHelper {
             }
         }
         return new DayLog(day, result);
+    }
+
+    List<Sample> heartRate(String ring, long start, long end) {
+        List<Sample> result = new ArrayList<>();
+        try (Cursor c = dbRead(ring, start, end)) {
+            while (c.moveToNext()) result.add(new Sample(Sample.HEART_RATE,
+                    c.getLong(0), c.getLong(0), c.getDouble(1)));
+        }
+        return result;
+    }
+    public Long latestSample(String ring, String metric) {
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT MAX(start) FROM sample WHERE ring=? AND metric=?",
+                new String[]{ring, metric})) {
+            return c.moveToFirst() && !c.isNull(0) ? c.getLong(0) : null;
+        }
+    }
+    public Sample latestSampleRecord(String ring, String metric, long before) {
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT start,end,value FROM sample WHERE ring=? AND metric=? AND start<=? ORDER BY start DESC LIMIT 1",
+                new String[]{ring, metric, String.valueOf(before)})) {
+            return c.moveToFirst() ? new Sample(metric, c.getLong(0), c.getLong(1), c.getDouble(2)) : null;
+        }
+    }
+    private Cursor dbRead(String ring, long start, long end) {
+        return getReadableDatabase().rawQuery("SELECT start,value FROM sample WHERE ring=? AND metric=? "
+                + "AND start>=? AND start<=? ORDER BY start", new String[]{ring, Sample.HEART_RATE,
+                String.valueOf(start), String.valueOf(end)});
     }
 
     JSONObject wellness(String ring, LocalDate date) throws JSONException {

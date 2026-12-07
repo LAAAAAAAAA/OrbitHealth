@@ -53,6 +53,7 @@ public final class Monitoring {
     }
 
     public int maximum() { return metric == Metric.TEMPERATURE ? 120 : 255; }
+    public byte[] snapshot() { return reply.clone(); }
 
     /** Each write changes exactly one metric. Preserve the ring's other settings for that metric. */
     public byte[] write(boolean on, int requestedInterval) {

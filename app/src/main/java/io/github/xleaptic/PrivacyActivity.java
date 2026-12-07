@@ -1,6 +1,7 @@
 package io.github.xleaptic;
 
 import android.app.Activity;
+import android.graphics.Color;
 import android.os.Bundle;
 import android.widget.TextView;
 
@@ -9,12 +10,13 @@ public final class PrivacyActivity extends Activity {
         super.onCreate(state);
         TextView text = new TextView(this);
         int p = Math.round(28 * getResources().getDisplayMetrics().density);
-        text.setPadding(p, p * 2, p, p);
-        text.setTextSize(17);
-        text.setText("健康数据的使用\n\n戒指记录保存在本机。选择写入 Health Connect 后，"
-                + getString(R.string.app_name) + " 会把当天获得授权的心率、分段步数、血氧和睡眠分期写入系统健康数据。"
-                + "\n\n手动上传 Intervals.icu 时，当天可用的日步数、HRV SDNN、睡眠时长和睡眠心率会发送至该服务。手动输入的 API key 仅用于当次上传。"
-                + "\n\n后台采集默认关闭。开启后，应用可定期连接已确认的戒指，并将读取到的记录保存在本机。自动导出须分别开启 Health Connect 或 Intervals.icu。自动上传所用的 Intervals.icu API key 使用 Android Keystore 加密保存在本机，可以随时在后台同步设置中停用上传、替换密钥或忘记密钥。");
-        setContentView(text);
+        text.setPadding(p, p * 2, p, p); text.setTextSize(16); text.setLineSpacing(0, 1.2f);
+        text.setTextColor(Color.rgb(36, 37, 33)); setContentView(text);
+        getWindow().getDecorView().setBackgroundColor(Color.rgb(247, 245, 238));
+        text.setText("健康数据与隐私\n\n戒指和体脂记录默认只保存在本机。发送给 AI 健康助手或使用系统分享前均需你确认。"
+                + "\n\n融合快照包含日期、健康指标和身体成分，不包含戒指名称、MAC 地址。在线分析由你配置的第三方服务处理，请仅在信任该服务时发送。"
+                + "\n\n健康助手的 API Key 使用 Android Keystore 加密保存在本机，可随时在健康助手页删除。"
+                + "\n\n后台采集默认关闭。应用不提供 Health Connect 或 Intervals.icu 导出。"
+                + "\n\n本应用用于日常健康数据整理，不提供医疗诊断。\n\n蓝牙协议与同步基础来源于 Apache-2.0 许可的 xLeaptic 项目。");
     }
 }

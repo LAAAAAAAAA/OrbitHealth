@@ -50,9 +50,7 @@ public final class SyncJob extends JobService {
             }
             run = new Capture(params, ring);
         } else {
-            int target = params.getJobId() == SyncJobs.HEALTH ? RingStore.HEALTH : RingStore.INTERVALS;
-            if (!runtime.settings.enabled(ring, target)) return false;
-            run = new Delivery(params, ring, target);
+            return false;
         }
         runs.put(params.getJobId(), run);
         main.post(run::start);
