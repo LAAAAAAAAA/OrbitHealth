@@ -1,22 +1,21 @@
 package io.github.xleaptic;
 
-import android.Manifest;
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.text.InputType;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 
+/** Unified Glass Bottom Sheet for LAN PC gesture relay. */
 final class PcRelayDialog {
     static final int NETWORK_PERMISSION = 15;
     private final MainActivity activity;
     private final Ui ui;
     private final RingSession session;
-    private AlertDialog dialog;
+    private Dialog dialog;
     private EditText host, code;
     private TextView status;
     private Button stop;
@@ -28,30 +27,31 @@ final class PcRelayDialog {
     }
 
     void show(String lastHost) {
-        LinearLayout form = ui.col();
-        ui.pad(form, 20, 8);
-        form.addView(ui.text("手机和电脑接入同一局域网。在 桌面客户端开启手机接收，填写它显示的电脑地址和配对码。", 14, Ui.MUTED, false));
-        host = field(form, "电脑 IPv4 地址（端口 " + PcRelay.PORT + "）", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        host.setText(lastHost);
-        code = field(form, "配对码", InputType.TYPE_CLASS_NUMBER);
-        status = ui.text("", 15, Ui.INK, true);
-        form.addView(status);
-        ui.gap(form, 6);
-        form.addView(ui.button("连接电脑", true, this::connect));
-        stop = ui.button("停止转发，恢复手机动作", false, session::stopPcRelay);
-        form.addView(stop);
-        form.addView(ui.text("在「手势与动作」启用自定义手势并关闭预览。转发期间，六种手势由电脑执行。要切到其他手机应用，请先开启「跨应用控制」。", 14, Ui.MUTED, false));
-        ScrollView scroll = new ScrollView(activity);
-        scroll.addView(form);
-        dialog = new AlertDialog.Builder(activity).setTitle("转发手势到电脑").setView(scroll)
-                .setPositiveButton("关闭设置", null).show();
+        dialog = GlassDetailDialog.showBottomSheet(ui, "转发手势到电脑",
+                "同一局域网下将戒指手势转发给桌面客户端", content -> {
+            LinearLayout card = ui.card();
+            host = field(card, "电脑 IPv4 地址（端口 " + PcRelay.PORT + "）",
+                    InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+            host.setText(lastHost);
+            ui.gap(card, 10);
+            code = field(card, "8 位配对码", InputType.TYPE_CLASS_NUMBER);
+            ui.gap(card, 10);
+            status = ui.text("", 13, ui.t.inkMuted, true);
+            card.addView(status);
+            content.addView(card);
+            ui.gap(content, 12);
+            content.addView(ui.accentButton("连接电脑", ui.t.blue, 0xffffffff, this::connect));
+            ui.gap(content, 8);
+            stop = ui.button("停止转发，恢复手机动作", false, session::stopPcRelay);
+            content.addView(stop);
+        });
         update();
     }
 
     private EditText field(LinearLayout form, String label, int type) {
-        form.addView(ui.text(label, 14, Ui.INK, false));
-        EditText input = new EditText(activity);
-        input.setSingleLine();
+        form.addView(ui.text(label, 12, ui.t.inkMuted, true));
+        ui.gap(form, 4);
+        EditText input = ui.input(label, false);
         input.setInputType(type);
         input.setContentDescription(label);
         form.addView(input);
@@ -63,7 +63,7 @@ final class PcRelayDialog {
         String port = ":" + PcRelay.PORT;
         if (address.endsWith(port)) address = address.substring(0, address.length() - port.length());
         if (!validAddress(address)) {
-            host.setError("请输入 桌面客户端显示的 IPv4 地址");
+            host.setError("请输入桌面客户端显示的 IPv4 地址");
             return;
         }
         String pairing = code.getText().toString().trim();
@@ -91,7 +91,7 @@ final class PcRelayDialog {
     void onPermissionResult(boolean granted) {
         if (dialog == null || !dialog.isShowing()) return;
         if (granted) connect();
-        else status.setText("连接电脑需要「本地网络」权限，可在系统的应用权限中开启。");
+        else status.setText("连接电脑需要「本地网络」权限，可在系统应用权限中开启。");
     }
 
     void update() {
@@ -101,6 +101,6 @@ final class PcRelayDialog {
     }
 
     void close() {
-        if (dialog != null) dialog.dismiss();
+        if (dialog != null && dialog.isShowing()) dialog.dismiss();
     }
 }

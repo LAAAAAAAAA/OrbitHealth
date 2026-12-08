@@ -78,6 +78,12 @@ final class BodyStore extends SQLiteOpenHelper {
     private static Double nullable(Cursor c, String column) {
         int i = c.getColumnIndexOrThrow(column); return c.isNull(i) ? null : c.getDouble(i);
     }
+    long countMeasurements() {
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT COUNT(*) FROM measurement", null)) {
+            return c.moveToFirst() ? c.getLong(0) : 0L;
+        }
+    }
+
     void delete(long measuredAt) {
         getWritableDatabase().delete("measurement", "measured_at=?", new String[]{String.valueOf(measuredAt)});
     }

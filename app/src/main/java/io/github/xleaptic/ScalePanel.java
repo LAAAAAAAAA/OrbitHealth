@@ -7,6 +7,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 import io.github.xleaptic.scale.ScaleClient;
 import io.github.xleaptic.scale.ScaleParser;
 import java.time.Instant;
@@ -18,6 +19,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 
+/**
+ * Orbit Health 2.0 Xiaomi Scale 2 radar weighing experience with PulseRingView
+ * and 3-stage progress indicators (Step On -> Stabilized -> Impedance Complete).
+ */
 final class ScalePanel {
     interface Listener {
         void requestScan(boolean replace);
@@ -68,78 +73,139 @@ final class ScalePanel {
     String address() { return prefs.getString("scale.address", ""); }
     boolean added() { return !address().isEmpty(); }
     boolean scanning() { return scanning; }
+    String lastWeightSummary() {
+        long last = prefs.getLong("scale.last_time", 0);
+        if (last <= 0) return "尚无称重记录";
+        return Instant.ofEpochMilli(last).atZone(ZoneId.systemDefault())
+                .format(DateTimeFormatter.ofPattern("M月d日 HH:mm")) + " · "
+                + prefs.getString("scale.last_weight", "—") + " kg";
+    }
 
     void start(boolean replace) {
         found.clear(); current = null; saved = false; saving = false;
         selectedAddress = replace ? "" : address();
-        status = replace ? "正在搜索附近的小米体脂秤 2" : "正在等待已添加的体脂秤";
+        status = replace ? "正在搜索附近的小米体脂秤 2" : "正在监听体脂秤广播";
         try { client.start(); }
         catch (RuntimeException e) { scanning = false; status = e.getMessage(); listener.message(status); }
         listener.refresh();
     }
 
     void show(LinearLayout p) {
-        LinearLayout hero = ui.col(); ui.pad(hero, 20, 18); hero.setBackground(ui.shape(Ui.FOREST, 26));
-        hero.addView(ui.display("小米体脂秤 2", 26, Ui.WHITE)); ui.gap(hero, 5);
-        hero.addView(ui.text(status, 14, Ui.MINT, false)); ui.gap(hero, 12);
-        String weight = current == null || !current.validWeight() || current.weightRemoved ? "—" : current.weight();
-        hero.addView(ui.text(weight + (current == null || !current.validWeight() || current.weightRemoved ? "" : " kg"), 36, Ui.WHITE, true));
-        if (current != null) {
-            ui.gap(hero, 5);
-            String quality = current.weightRemoved ? "检测到已下秤，请重新站上"
-                    : !current.validWeight() ? "等待有效重量"
-                    : current.complete() ? "体重与阻抗测量完成"
-                    : current.stabilized ? "重量已稳定 · 正在测量阻抗" : "正在测量，请保持不动";
-            if (current.impedanceOhm != null) quality += " · 阻抗 " + current.impedanceOhm + " Ω";
-            hero.addView(ui.text(quality, 13, Ui.MINT, false));
+        // 1) Radar Weighing Hero Card
+        LinearLayout hero = ui.heroCard();
+        hero.setGravity(Gravity.CENTER_HORIZONTAL);
+
+        LinearLayout topRow = ui.row();
+        topRow.addView(ui.eyebrow("XIAOMI BODY SCALE 2", ui.t.teal));
+        ui.flex(topRow, new View(activity));
+        topRow.addView(ui.pill(saved ? "已保存" : scanning ? "监听中" : added() ? "就绪" : "未添加",
+                saved ? ui.t.green : scanning ? ui.t.teal : ui.t.inkMuted));
+        hero.addView(topRow, new LinearLayout.LayoutParams(-1, -2));
+        ui.gap(hero, 14);
+
+        boolean validW = current != null && current.validWeight() && !current.weightRemoved;
+        String weightLabel = validW ? current.weight() : "—";
+        float stepProgress = saved || (current != null && current.complete()) ? 1f
+                : (validW && current.stabilized) ? 0.68f
+                : validW ? 0.36f : (scanning ? 0.15f : 0f);
+        int ringAccent = saved ? ui.t.green : ui.t.teal;
+
+        PulseRingView radar = new PulseRingView(activity, ui.t, ringAccent);
+        radar.setProgress(stepProgress);
+        radar.setLabels(weightLabel, validW ? "kg" : (scanning ? "请上秤" : "待开始"));
+        radar.setPulsing(scanning);
+        hero.addView(radar, ui.dp(178), ui.dp(178));
+        ui.gap(hero, 10);
+
+        TextView statusView = ui.text(status, 14, ui.t.ink, true);
+        statusView.setGravity(Gravity.CENTER);
+        hero.addView(statusView);
+
+        if (current != null && current.impedanceOhm != null) {
+            ui.gap(hero, 4);
+            hero.addView(ui.tnum("生物阻抗 " + current.impedanceOhm + " Ω", 12, ui.t.teal, true));
         }
-        String bound = address();
-        if (!bound.isEmpty()) { ui.gap(hero, 6); hero.addView(ui.text(bound, 12, 0xffd8d5cd, false)); }
+
+        // 3-step live stage pills
+        ui.gap(hero, 14);
+        LinearLayout steps = ui.row();
+        boolean s1 = validW || saved;
+        boolean s2 = (validW && current.stabilized) || saved;
+        boolean s3 = (current != null && current.complete()) || saved;
+        ui.flex(steps, stageChip("① 站上亮屏", s1));
+        ui.gap(steps, 6);
+        ui.flex(steps, stageChip("② 体重稳定", s2));
+        ui.gap(steps, 6);
+        ui.flex(steps, stageChip("③ 测阻抗", s3));
+        hero.addView(steps, new LinearLayout.LayoutParams(-1, -2));
+
         long last = prefs.getLong("scale.last_time", 0);
         if (last > 0) {
-            ui.gap(hero, 5);
-            hero.addView(ui.text("最近保存 " + Instant.ofEpochMilli(last).atZone(ZoneId.systemDefault())
-                    .format(DateTimeFormatter.ofPattern("MM-dd HH:mm")) + " · "
-                    + prefs.getString("scale.last_weight", "—") + " kg", 12, 0xffd8d5cd, false));
+            ui.gap(hero, 12);
+            hero.addView(ui.text("最近记录 · " + lastWeightSummary(), 11, ui.t.inkSubtle, false));
         }
-        p.addView(hero, new LinearLayout.LayoutParams(-1, -2));
+        p.addView(hero);
+        ui.gap(p, 12);
 
-        LinearLayout guide = ui.card(); guide.addView(ui.text("称重步骤", 17, Ui.INK, true)); ui.gap(guide, 9);
-        guide.addView(ui.text("1. 赤脚站上体脂秤，让秤保持亮屏。\n2. 点击搜索；首次使用请从列表选择你的秤。\n3. 重量稳定后继续测量阻抗，两者都收到后自动保存。", 14, Ui.MUTED, false));
-        ui.gap(guide, 8); guide.addView(ui.text("通过蓝牙广播接收，无需系统配对，也不会长期占用连接。", 12, Ui.CYAN, false));
-        p.addView(guide, new LinearLayout.LayoutParams(-1, -2)); ui.gap(p, 10);
-
+        // 2) Primary Actions
         if (!scanning) {
-            Button start = ui.button(saved ? "再测一次" : added() ? "站上秤并开始接收" : "搜索体脂秤",
-                    true, () -> listener.requestScan(false));
-            ui.enable(start, !saving); p.addView(start); ui.gap(p, 6);
-            if (added() && !saved) {
-                Button replace = ui.button("搜索其他体脂秤", false, () -> listener.requestScan(true));
-                p.addView(replace); ui.gap(p, 6);
-            }
+            Button start = ui.accentButton(saved ? "再测一次" : added() ? "站上秤并开始接收" : "搜索小米体脂秤 2",
+                    ui.t.teal, 0xffffffff, () -> listener.requestScan(false));
+            ui.enable(start, !saving);
+            p.addView(start);
+            ui.gap(p, 8);
             if (saved) {
-                Button body = ui.button("查看体脂数据与趋势", false, listener::showBody);
-                p.addView(body); ui.gap(p, 6);
+                p.addView(ui.button("查看体脂成分与趋势", false, listener::showBody));
+                ui.gap(p, 8);
+            }
+            if (added() && !saved) {
+                p.addView(ui.button("更换 / 搜索其他体脂秤", false, () -> listener.requestScan(true)));
+                ui.gap(p, 8);
             }
         } else {
-            Button stop = ui.button("停止接收", false, this::stop); p.addView(stop); ui.gap(p, 6);
+            p.addView(ui.button("停止接收", false, this::stop));
+            ui.gap(p, 8);
         }
 
+        // Candidate list when adding/replacing scale
         if (selectedAddress.isEmpty() && !found.isEmpty()) {
             ui.section(p, "选择你的体脂秤");
             List<Candidate> devices = new ArrayList<>(found.values());
             for (Candidate device : devices) {
-                String name = device.name.isEmpty() ? "小米体脂秤 2" : device.name;
-                String text = name + "\n" + device.address + " · " + device.reading.weight() + " kg"
-                        + (device.reading.weightRemoved || !device.reading.validWeight() ? " · 等待称重"
-                        : device.reading.stabilized ? " · 已稳定" : " · 测量中");
-                Button row = ui.button(text, false, () -> select(device));
-                row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-                p.addView(row, new LinearLayout.LayoutParams(-1, -2)); ui.gap(p, 6);
+                LinearLayout row = ui.card();
+                LinearLayout top = ui.row();
+                top.addView(ui.text(device.name.isEmpty() ? "小米体脂秤 2" : device.name, 16, ui.t.ink, true));
+                ui.flex(top, new View(activity));
+                top.addView(ui.tnum(device.reading.weight() + " kg", 16, ui.t.teal, true));
+                row.addView(top);
+                ui.gap(row, 4);
+                String stateText = device.reading.weightRemoved || !device.reading.validWeight() ? "等待称重"
+                        : device.reading.stabilized ? "已稳定" : "测量中";
+                row.addView(ui.text(device.address + " · " + device.rssi + " dBm · " + stateText, 12, ui.t.inkMuted, false));
+                ui.floatingClick(row, () -> select(device));
+                p.addView(row);
+                ui.gap(p, 8);
             }
         } else if (scanning && selectedAddress.isEmpty()) {
-            p.addView(ui.text("还没有发现体脂秤。请确认你正站在秤上，并且手机屏幕已点亮。", 13, Ui.MUTED, false));
+            p.addView(ui.text("暂未收到广播。请确认赤脚站在秤上且秤屏已点亮。", 13, ui.t.inkMuted, false));
+            ui.gap(p, 8);
         }
+
+        // Guide card
+        LinearLayout guide = ui.card();
+        guide.addView(ui.text("称重小贴士", 15, ui.t.ink, true));
+        ui.gap(guide, 6);
+        guide.addView(ui.text("1. 赤脚双脚踩稳电极片，保持秤面亮屏。\n2. 体重数字稳定后请不要立即下秤，等待 2–3 秒完成生物阻抗采样。\n3. 通过 BLE 广播直收，无需系统蓝牙配对。",
+                13, ui.t.inkMuted, false));
+        p.addView(guide);
+    }
+
+    private TextView stageChip(String label, boolean done) {
+        TextView v = ui.text(label + (done ? " ✓" : ""), 11, done ? ui.t.green : ui.t.inkSubtle, done);
+        v.setGravity(Gravity.CENTER);
+        ui.pad(v, 6, 6);
+        v.setBackground(ui.shape(done ? ui.t.tint(ui.t.green) : ui.t.bgSurface2, 999));
+        return v;
     }
 
     private void select(Candidate device) {
@@ -163,11 +229,11 @@ final class ScalePanel {
         }
         if (!selectedAddress.equals(address)) return;
         current = reading;
-        status = reading.weightRemoved ? "已找到体脂秤，请站上测量"
+        status = reading.weightRemoved ? "已找到体脂秤，请重新站上"
                 : !reading.validWeight() ? "已找到体脂秤，等待有效重量"
                 : reading.complete() ? "体重与阻抗测量完成"
-                : reading.stabilized ? "重量已稳定，正在测量阻抗，请保持赤脚站立"
-                : "已收到数据，请保持不动";
+                : reading.stabilized ? "重量已稳定，正在测量生物阻抗，请保持静止"
+                : "正在接收实时重量，请保持不动";
         listener.refresh();
         if (reading.complete()) saveStable();
     }
@@ -187,7 +253,8 @@ final class ScalePanel {
                 prefs.edit().putLong("scale.last_time", measuredAt)
                         .putString("scale.last_weight", reading.weight()).apply();
                 activity.runOnUiThread(() -> {
-                    saving = false; status = "本次称重已保存"; listener.saved(); listener.refresh();
+                    saving = false; status = "本次称重与体脂估算已保存";
+                    listener.saved(); listener.refresh();
                 });
             } catch (RuntimeException e) {
                 activity.runOnUiThread(() -> {

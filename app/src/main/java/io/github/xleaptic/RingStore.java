@@ -199,6 +199,33 @@ public final class RingStore extends SQLiteOpenHelper {
         return new DayLog(day, result);
     }
 
+    List<DayLog> readRange(String ring, LocalDate start, LocalDate end) {
+        java.util.Map<LocalDate, List<Sample>> grouped = new java.util.LinkedHashMap<>();
+        for (LocalDate d = start; !d.isAfter(end); d = d.plusDays(1)) {
+            grouped.put(d, new ArrayList<>());
+        }
+        if (ring != null && !ring.isEmpty()) {
+            try (Cursor c = getReadableDatabase().rawQuery(
+                    "SELECT metric,start,end,value,day FROM sample WHERE ring=? AND day BETWEEN ? AND ? ORDER BY day,start",
+                    new String[]{ring, start.toString(), end.toString()})) {
+                while (c.moveToNext()) {
+                    String metric = c.getString(0);
+                    LocalDate day = LocalDate.parse(c.getString(4));
+                    List<Sample> list = grouped.get(day);
+                    if (list != null) {
+                        list.add(new Sample(metric, c.getLong(1), c.getLong(2), c.getDouble(3),
+                                metric.equals(Sample.SLEEP) ? day : null));
+                    }
+                }
+            }
+        }
+        List<DayLog> result = new ArrayList<>(grouped.size());
+        for (java.util.Map.Entry<LocalDate, List<Sample>> e : grouped.entrySet()) {
+            result.add(new DayLog(e.getKey(), e.getValue()));
+        }
+        return result;
+    }
+
     List<Sample> heartRate(String ring, long start, long end) {
         List<Sample> result = new ArrayList<>();
         try (Cursor c = dbRead(ring, start, end)) {
@@ -207,6 +234,12 @@ public final class RingStore extends SQLiteOpenHelper {
         }
         return result;
     }
+    public long countAllSamples() {
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT COUNT(*) FROM sample", null)) {
+            return c.moveToFirst() ? c.getLong(0) : 0L;
+        }
+    }
+
     public Long latestSample(String ring, String metric) {
         try (Cursor c = getReadableDatabase().rawQuery("SELECT MAX(start) FROM sample WHERE ring=? AND metric=?",
                 new String[]{ring, metric})) {

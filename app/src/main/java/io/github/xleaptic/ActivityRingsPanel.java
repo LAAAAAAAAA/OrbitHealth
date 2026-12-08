@@ -1,16 +1,17 @@
 package io.github.xleaptic;
 
+import android.view.Gravity;
 import android.view.View;
-import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.time.ZoneId;
+import java.util.List;
 import java.util.Locale;
 import java.util.function.Supplier;
 
-/** Daily Apple-style activity rings, backed by local steps and the workout journal. */
+/** Apple Fitness-style hero activity rings card with daily status headline and goal editor sheet. */
 final class ActivityRingsPanel {
     private final Ui ui;
     private final BodyStore bodies;
@@ -26,7 +27,9 @@ final class ActivityRingsPanel {
         this.workouts = new WorkoutStore(ui.ctx);
     }
 
-    void show(LinearLayout parent, DayLog day, Runnable changed) {
+    int stepGoal() { return goals.get().steps; }
+
+    void show(LinearLayout parent, DayLog day, List<DayLog> recent7, boolean ringBound, Runnable changed) {
         ActivityGoals.Values target = goals.get();
         long steps = day.steps() == null ? 0 : day.steps();
         BodyMetrics body = currentBody.get();
@@ -35,6 +38,7 @@ final class ActivityRingsPanel {
         long exerciseMillis = ActivityMath.exerciseMillis(workouts.records(), workouts.active(), day.date,
                 System.currentTimeMillis(), ZoneId.systemDefault());
         long exerciseMinutes = exerciseMillis / 60_000L;
+
         long[] values = {steps, calories, exerciseMinutes};
         int[] targets = {target.steps, target.calories, target.exercise};
         float[] progress = new float[3];
@@ -44,86 +48,122 @@ final class ActivityRingsPanel {
             if (values[i] >= targets[i]) closed++;
         }
 
-        LinearLayout card = ui.floatingCard();
-        LinearLayout header = ui.row();
-        header.addView(new FitnessIconView(ui.ctx, FitnessIconView.Kind.TARGET, Ui.PINK), ui.dp(36), ui.dp(36));
-        ui.gap(header, 10);
-        LinearLayout heading = ui.col();
-        heading.addView(ui.display("今日目标", 23, Ui.INK));
-        heading.addView(ui.text(closed == 3 ? "全部完成，三环已闭合" : "已闭合 " + closed + "/3",
-                12, closed == 3 ? ActivityRingsView.COLORS[2] : Ui.MUTED, true));
-        ui.flex(header, heading);
-        Button edit = ui.button("设置目标", false, () -> showEditor(card, changed));
-        edit.setTextSize(13);
-        edit.setMinHeight(ui.dp(42)); edit.setMinimumHeight(ui.dp(42));
-        header.addView(edit, new LinearLayout.LayoutParams(-2, ui.dp(42)));
-        card.addView(header); ui.gap(card, 12);
+        LinearLayout card = ui.heroCard();
 
+        // Top daily status banner + completion pill
+        LinearLayout top = ui.row();
+        String headline = InsightsEngine.dailyHeadline(day, recent7, closed, ringBound);
+        TextView status = ui.text(headline, 12, ui.t.inkMuted, true);
+        status.setMaxLines(2);
+        ui.flex(top, status);
+        ui.gap(top, 8);
+        TextView closedPill = ui.pill(closed == 3 ? "三环已闭合" : closed + "/3 闭合",
+                closed == 3 ? ui.t.green : ui.t.orange);
+        top.addView(closedPill);
+        card.addView(top);
+        ui.gap(card, 14);
+
+        // Main rings + 3-metric legend
         String description = "每日活动圆环。步数 " + steps + "，目标 " + target.steps
                 + "；活动热量 " + calories + " 千卡，目标 " + target.calories
                 + "；锻炼 " + exerciseMinutes + " 分钟，目标 " + target.exercise + "。";
         LinearLayout summary = ui.row();
-        summary.addView(new ActivityRingsView(ui.ctx, progress, description), ui.dp(148), ui.dp(148));
+        summary.setGravity(Gravity.CENTER_VERTICAL);
+        summary.addView(new ActivityRingsView(ui.ctx, progress, description), ui.dp(134), ui.dp(134));
         ui.gap(summary, 16);
+
         LinearLayout legend = ui.col();
-        legend.addView(metric("步数", format(steps) + " / " + format(target.steps) + " 步",
-                ActivityRingsView.COLORS[0], values[0] >= targets[0]));
-        ui.gap(legend, 12);
-        legend.addView(metric("活动热量", calories + " / " + target.calories + " kcal",
-                ActivityRingsView.COLORS[1], values[1] >= targets[1]));
-        ui.gap(legend, 12);
-        legend.addView(metric("锻炼", exerciseMinutes + " / " + target.exercise + " 分钟",
-                ActivityRingsView.COLORS[2], values[2] >= targets[2]));
-        ui.flex(summary, legend); card.addView(summary); ui.gap(card, 10);
-        card.addView(ui.text("距离与活动热量为估算，非设备实测；热量不含静息代谢。", 11, Ui.MUTED, false));
-        parent.addView(card); ui.gap(parent, 18);
+        legend.addView(ringMetric("步数", format(steps), "/ " + format(target.steps) + " 步",
+                progress[0], ui.t.orange, values[0] >= targets[0]));
+        ui.gap(legend, 10);
+        legend.addView(ringMetric("活动热量", String.valueOf(calories), "/ " + target.calories + " kcal",
+                progress[1], ui.t.red, values[1] >= targets[1]));
+        ui.gap(legend, 10);
+        legend.addView(ringMetric("锻炼", String.valueOf(exerciseMinutes), "/ " + target.exercise + " 分钟",
+                progress[2], ui.t.green, values[2] >= targets[2]));
+        ui.flex(summary, legend);
+        card.addView(summary);
+        ui.gap(card, 12);
+
+        // Footer disclaimer + compact goal edit trigger
+        LinearLayout footer = ui.row();
+        double km = ActivityMath.distanceKm(steps, bodies.height());
+        String distText = steps > 0
+                ? String.format(Locale.CHINA, "约 %.2f 公里 · 热量与距离为估算值", km)
+                : "距离与活动热量为估算值，不含静息代谢";
+        ui.flex(footer, ui.text(distText, 11, ui.t.inkSubtle, false));
+        ui.gap(footer, 8);
+        TextView edit = ui.text("编辑目标", 12, ui.t.blue, true);
+        ui.pad(edit, 8, 4);
+        edit.setBackground(ui.shape(ui.t.softTint(ui.t.blue), 999));
+        edit.setOnClickListener(v -> { ui.hapticTick(v); showEditor(changed); });
+        footer.addView(edit);
+        card.addView(footer);
+
+        parent.addView(card);
+        ui.gap(parent, 12);
     }
 
-    private LinearLayout metric(String label, String value, int color, boolean complete) {
+    private LinearLayout ringMetric(String label, String actual, String targetText,
+                                    float ratio, int color, boolean complete) {
         LinearLayout box = ui.col();
-        LinearLayout name = ui.row();
-        TextView dot = ui.text("●", 11, color, true);
-        name.addView(dot); ui.gap(name, 6);
-        name.addView(ui.text(label, 12, Ui.MUTED, true));
-        if (complete) { ui.flex(name, new View(ui.ctx)); name.addView(ui.text("✓", 14, color, true)); }
-        box.addView(name); ui.gap(box, 2);
-        box.addView(ui.text(value, 15, Ui.INK, true));
+        LinearLayout head = ui.row();
+        head.addView(ui.text("● " + label + (complete ? " ✓" : ""), 11, color, true));
+        ui.flex(head, new View(ui.ctx));
+        int pct = Math.round(ratio * 100f);
+        head.addView(ui.tnum(pct + "%", 11, ui.t.inkSubtle, true));
+        box.addView(head);
+        ui.gap(box, 1);
+
+        LinearLayout vals = ui.row();
+        vals.addView(ui.tnum(actual, 16, ui.t.ink, true));
+        ui.gap(vals, 4);
+        vals.addView(ui.text(targetText, 11, ui.t.inkMuted, false));
+        box.addView(vals);
         return box;
     }
 
-    private void showEditor(View anchor, Runnable changed) {
-        GlassDetailDialog.show(ui, anchor, "每日目标", content -> {
-            content.addView(ui.text("目标会应用于每一天。达到目标后，对应圆环闭合。", 14, Ui.MUTED, false));
-            ui.gap(content, 18);
+    private void showEditor(Runnable changed) {
+        final android.app.Dialog[] sheet = new android.app.Dialog[1];
+        sheet[0] = GlassDetailDialog.showBottomSheet(ui, "每日活动目标",
+                "达标后对应圆环闭合，目标应用于每一天", content -> {
             ActivityGoals.Values current = goals.get();
-            EditText steps = goalField(content, "步数目标（500–100000 步）", current.steps);
+            LinearLayout form = ui.card();
+            EditText steps = goalField(form, "步数目标（500 – 100,000 步）", current.steps);
+            ui.gap(form, 12);
+            EditText calories = goalField(form, "活动热量目标（50 – 2,000 kcal）", current.calories);
+            ui.gap(form, 12);
+            EditText exercise = goalField(form, "锻炼目标（5 – 300 分钟）", current.exercise);
+            content.addView(form);
             ui.gap(content, 14);
-            EditText calories = goalField(content, "活动热量目标（50–2000 kcal）", current.calories);
-            ui.gap(content, 14);
-            EditText exercise = goalField(content, "锻炼目标（5–300 分钟）", current.exercise);
-            ui.gap(content, 20);
-            content.addView(ui.button("保存每日目标", true, () -> {
+            content.addView(ui.accentButton("保存每日目标", ui.t.green, 0xffffffff, () -> {
                 try {
-                    goals.set(new ActivityGoals.Values(integer(steps, "步数目标"),
-                            integer(calories, "活动热量目标"), integer(exercise, "锻炼目标")));
+                    goals.set(new ActivityGoals.Values(
+                            integer(steps, "步数目标"),
+                            integer(calories, "活动热量目标"),
+                            integer(exercise, "锻炼目标")));
                     changed.run();
-                    GlassDetailDialog.closeActive();
-                    Toast.makeText(ui.ctx, "每日目标已保存", Toast.LENGTH_SHORT).show();
+                    if (sheet[0] != null) sheet[0].dismiss();
+                    Toast.makeText(ui.ctx, "每日目标已更新", Toast.LENGTH_SHORT).show();
                 } catch (IllegalArgumentException error) {
                     Toast.makeText(ui.ctx, error.getMessage(), Toast.LENGTH_SHORT).show();
                 }
             }));
-            ui.gap(content, 12);
-            content.addView(ui.text("活动热量根据步数、身高和最近体重估算；锻炼分钟来自已保存的运动记录和当前运动计时。",
-                    12, Ui.MUTED, false));
+            ui.gap(content, 10);
+            content.addView(ui.text("活动热量根据步数、身高与最近体重估算；锻炼时长来自已保存的运动记录和当前运动计时。",
+                    12, ui.t.inkSubtle, false));
         });
     }
 
     private EditText goalField(LinearLayout parent, String label, int value) {
-        parent.addView(ui.text(label, 13, Ui.INK, true)); ui.gap(parent, 6);
+        parent.addView(ui.text(label, 12, ui.t.inkMuted, true));
+        ui.gap(parent, 5);
         EditText input = ui.input("请输入整数目标", false);
-        input.setText(String.valueOf(value)); input.setSelectAllOnFocus(true);
-        parent.addView(input); return input;
+        input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        input.setText(String.valueOf(value));
+        input.setSelectAllOnFocus(true);
+        parent.addView(input);
+        return input;
     }
 
     private static int integer(EditText field, String label) {
