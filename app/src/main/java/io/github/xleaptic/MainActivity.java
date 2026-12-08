@@ -2,6 +2,9 @@ package io.github.xleaptic;
 
 import android.Manifest;
 import android.app.Activity;
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothManager;
 import android.content.Intent;
@@ -16,6 +19,8 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewAnimationUtils;
+import android.view.animation.DecelerateInterpolator;
 import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.FrameLayout;
@@ -84,6 +89,7 @@ public final class MainActivity extends Activity {
     private UpdatePanel updatePanel;
     private boolean pendingScale, pendingScaleReplace;
     private boolean fullScreen;
+    private LaunchIntroView launchIntro;
 
     private FrameLayout outerRoot;
     private LinearLayout root, headerWrap, headerTrailing, content, dock, livePill, discoveries;
@@ -175,11 +181,56 @@ public final class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-                    () -> { if (subpage.isEmpty()) finish(); else closeSubpage(); });
+                    () -> {
+                        if (launchIntro != null) launchIntro.finishIntro();
+                        else if (subpage.isEmpty()) finish(); else closeSubpage();
+                    });
         }
         session.attach(this);
         render(false);
         updatePanel.checkSilently();
+        if (saved == null) showLaunchIntro();
+    }
+
+    private void showLaunchIntro() {
+        // Keep the product reveal on a true black stage. The light home screen is
+        // revealed by a circular clip instead of a translucent grey cross-fade.
+        outerRoot.setBackgroundColor(0xff000000);
+        root.setVisibility(View.INVISIBLE);
+        dock.setVisibility(View.INVISIBLE);
+        livePill.setVisibility(View.INVISIBLE);
+        launchIntro = new LaunchIntroView(this);
+        outerRoot.addView(launchIntro, new FrameLayout.LayoutParams(-1, -1));
+        launchIntro.start(this::revealHomeAfterIntro);
+    }
+
+    private void revealHomeAfterIntro() {
+        LaunchIntroView intro = launchIntro;
+        if (intro == null) return;
+        outerRoot.removeView(intro);
+        launchIntro = null;
+        root.setVisibility(View.VISIBLE);
+        dock.setVisibility(View.VISIBLE);
+        updateLiveWorkoutPill();
+        if (!ValueAnimator.areAnimatorsEnabled() || root.getWidth() == 0 || root.getHeight() == 0) {
+            outerRoot.setBackground(ui.canvasBackground());
+            return;
+        }
+        int cx = root.getWidth() / 2;
+        int cy = (int) (root.getHeight() * .43f);
+        float radius = (float) Math.hypot(Math.max(cx, root.getWidth() - cx),
+                Math.max(cy, root.getHeight() - cy));
+        Animator reveal = ViewAnimationUtils.createCircularReveal(root, cx, cy, 0f, radius);
+        reveal.setDuration(430);
+        reveal.setInterpolator(new DecelerateInterpolator());
+        reveal.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animation) {
+                if (!closing) outerRoot.setBackground(ui.canvasBackground());
+            }
+        });
+        dock.setAlpha(0f);
+        dock.animate().alpha(1f).setStartDelay(120).setDuration(220).start();
+        reveal.start();
     }
 
     private void buildShell() {
@@ -267,6 +318,7 @@ public final class MainActivity extends Activity {
     private void applyThemeChrome() {
         ui.reloadTheme();
         outerRoot.setBackground(ui.canvasBackground());
+        root.setBackground(ui.canvasBackground());
         headerBack.setBackground(ui.shape(ui.t.bgSurface2, 999));
         if (((LinearLayout) headerBack).getChildCount() > 0) {
             ((TextView) ((LinearLayout) headerBack).getChildAt(0)).setTextColor(ui.t.ink);
@@ -349,6 +401,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         closing = true;
+        if (launchIntro != null) launchIntro.close();
         liveHandler.removeCallbacks(liveTick);
         gestures.close();
         relayDialog.close();
@@ -587,6 +640,7 @@ public final class MainActivity extends Activity {
 
     @android.annotation.SuppressLint("GestureBackNavigation")
     @Override public void onBackPressed() {
+        if (launchIntro != null) { launchIntro.finishIntro(); return; }
         if (!subpage.isEmpty()) closeSubpage(); else super.onBackPressed();
     }
 
@@ -635,7 +689,8 @@ public final class MainActivity extends Activity {
                     DayLog log = byDate.getOrDefault(d, new DayLog(d, Collections.emptyList()));
                     long st = log.steps() == null ? 0 : log.steps();
                     BodyMetrics bm = bodyStore.forDay(d);
-                    int cal = ActivityMath.activeCalories(st, bodyStore.height(), bm == null ? null : bm.weightKg);
+                    int cal = ActivityMath.dailyActiveCalories(st, bodyStore.height(),
+                            bm == null ? null : bm.weightKg, records, active, d, now, zone);
                     long ex = ActivityMath.exerciseMillis(records, active, d, now, zone) / 60_000L;
                     ringsMap.put(d, new float[]{
                             ActivityMath.progress(st, goals.steps),

@@ -46,18 +46,19 @@ final class WorkoutDialog {
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     private LinearLayout content, activeHeroCard;
-    private TextView timer, steps, liveHeart, liveState, liveZoneBadge;
+    private TextView timer, steps, calories, liveHeart, liveState, liveZoneBadge;
     private int currentBpm = -1, lastCountdown = 4;
+    private final WorkoutHeartRate.LiveFilter liveHeartFilter = new WorkoutHeartRate.LiveFilter();
     private WorkoutStore.Record report;
     private String selectedType = WorkoutStore.TYPES[0];
     private CountDownTimer countdown;
     private boolean countdownAfterPermission;
 
     private final Runnable heartTimeout = () -> {
-        if (currentBpm < 0 && liveState != null) {
-            liveState.setText("暂未收到即时心率 · 请检查佩戴；部分固件可能不支持连续测量");
-            session.onRealTimeDataTimeout();
-        }
+        if (liveState == null) return;
+        liveState.setText(currentBpm < 0 ? "暂未收到即时心率 · 请检查佩戴与戒指连接"
+                : "即时心率更新暂停 · 正在等待戒指恢复数据");
+        session.onRealTimeDataTimeout();
     };
 
     private WorkoutDialog(Activity activity, Ui ui, RingStore db, String ring, BodyStore body, Runnable changed) {
@@ -103,6 +104,7 @@ final class WorkoutDialog {
             if (active != null && timer != null) {
                 timer.setText(WorkoutMath.duration(active.elapsed(System.currentTimeMillis())));
                 if (steps != null) steps.setText(String.format(Locale.CHINA, "%,d", active.steps));
+                if (calories != null) calories.setText(active.activeCalories(null, System.currentTimeMillis()) + " kcal");
             }
             handler.postDelayed(this, 1000);
         }
@@ -111,11 +113,14 @@ final class WorkoutDialog {
     static void onRealTimeHeartRate(int bpm) {
         WorkoutDialog dialog = visible;
         if (dialog == null) return;
+        double filtered = dialog.liveHeartFilter.add(bpm);
+        if (Double.isNaN(filtered)) return;
+        dialog.currentBpm = (int) Math.round(filtered);
+        if (dialog.liveHeart != null) dialog.liveHeart.setText(dialog.currentBpm + " bpm");
+        if (dialog.liveState != null) dialog.liveState.setText("● 平滑显示 · 原始心率每 5 秒保存");
+        dialog.updateZoneAccent(dialog.currentBpm);
         dialog.handler.removeCallbacks(dialog.heartTimeout);
-        dialog.currentBpm = bpm;
-        if (dialog.liveHeart != null) dialog.liveHeart.setText(bpm + " bpm");
-        if (dialog.liveState != null) dialog.liveState.setText("● 连续即时心率采集中 · 每 5 秒保存");
-        dialog.updateZoneAccent(bpm);
+        dialog.handler.postDelayed(dialog.heartTimeout, 15000);
     }
 
     static void onRealTimeState(String detail) {
@@ -152,9 +157,9 @@ final class WorkoutDialog {
 
     private void render() {
         if (content == null) return;
-        handler.removeCallbacks(tick);
+        handler.removeCallbacks(tick); handler.removeCallbacks(heartTimeout);
         if (countdown != null) countdown.cancel();
-        timer = null; steps = null; liveHeart = null; liveState = null; liveZoneBadge = null; activeHeroCard = null;
+        timer = null; steps = null; calories = null; liveHeart = null; liveState = null; liveZoneBadge = null; activeHeroCard = null;
         content.removeAllViews();
         WorkoutStore.Active active = store.active();
         if (report != null) showReport(report);
@@ -194,7 +199,7 @@ final class WorkoutDialog {
         ui.gap(intro, 5);
         intro.addView(ui.display("选择运动项目", 22, ui.t.ink));
         ui.gap(intro, 4);
-        intro.addView(ui.text("手机记录时长与步数，戒指连续采集运动心率，结束后生成 5 区间战报。", 12, ui.t.inkMuted, false));
+        intro.addView(ui.text("手机记录时长与步数，戒指连续采集运动心率；六项运动按 MET 估算热量。", 12, ui.t.inkMuted, false));
         content.addView(intro);
         ui.gap(content, 12);
 
@@ -212,7 +217,7 @@ final class WorkoutDialog {
 
         showHistory();
         showZones(null);
-        content.addView(ui.text("不足 5 分钟的运动不会保存；日常心率统计会自动排除运动时段。", 12, ui.t.inkSubtle, false));
+        content.addView(ui.text("不足 5 分钟不会保存。热量参考一般强度 MET；总热量含静息，活动热量不含，均为估算值。", 12, ui.t.inkSubtle, false));
     }
 
     private View typeCard(String type) {
@@ -227,6 +232,9 @@ final class WorkoutDialog {
         ui.gap(row, 10);
         row.addView(ui.text(type, 15, sel ? ui.t.red : ui.t.ink, true));
         c.addView(row);
+        ui.gap(c, 4);
+        c.addView(ui.text(String.format(Locale.CHINA, "%.1f MET · 一般强度", WorkoutMath.met(type)),
+                11, ui.t.inkSubtle, false));
         ui.floatingClick(c, () -> { ui.hapticTick(c); selectedType = type; render(); });
         return c;
     }
@@ -278,8 +286,9 @@ final class WorkoutDialog {
                 }
             }
             @Override public void onFinish() {
-                store.start(selectedType, System.currentTimeMillis());
-                report = null; currentBpm = -1;
+                BodyMetrics latestBody = body.latest();
+                store.start(selectedType, System.currentTimeMillis(), latestBody == null ? null : latestBody.weightKg);
+                report = null; currentBpm = -1; liveHeartFilter.reset();
                 tracker.restore();
                 session.startWorkout();
                 handler.postDelayed(session::vibrateRing, 300);
@@ -317,7 +326,10 @@ final class WorkoutDialog {
         liveHeart = (TextView) hrBox.getChildAt(2);
         LinearLayout stepBox = statCard("▲ 手机步数", String.format(Locale.CHINA, "%,d", active.steps), ui.t.orange);
         steps = (TextView) stepBox.getChildAt(2);
-        ui.flex(stats, hrBox); ui.gap(stats, 10); ui.flex(stats, stepBox);
+        LinearLayout calorieBox = statCard("● 活动热量", active.activeCalories(null, System.currentTimeMillis()) + " kcal", ui.t.green);
+        calories = (TextView) calorieBox.getChildAt(2);
+        ui.flex(stats, hrBox); ui.gap(stats, 8); ui.flex(stats, stepBox);
+        ui.gap(stats, 8); ui.flex(stats, calorieBox);
         content.addView(stats);
         ui.gap(content, 14);
 
@@ -375,7 +387,7 @@ final class WorkoutDialog {
         ui.gap(content, 12);
 
         content.addView(ui.text("关闭此窗口不会中断运动，首页底部将保留实时运动浮条。", 12, ui.t.inkSubtle, false));
-        if (currentBpm < 0) {
+        if (active.running) {
             handler.removeCallbacks(heartTimeout);
             handler.postDelayed(heartTimeout, 15000);
         }
@@ -412,6 +424,17 @@ final class WorkoutDialog {
         ui.gap(stats, 8);
         ui.flex(stats, statCard("最高心率", heart.max == null ? "—" : Math.round(heart.max) + " bpm", ui.t.purple));
         content.addView(stats);
+        ui.gap(content, 8);
+        LinearLayout energy = ui.row();
+        ui.flex(energy, statCard("● 活动热量（估算）", record.activeCalories(currentWeight()) + " kcal", ui.t.green));
+        ui.gap(energy, 8);
+        ui.flex(energy, statCard("总热量（含静息）", record.totalCalories(currentWeight()) + " kcal", ui.t.orange));
+        content.addView(energy);
+        ui.gap(content, 6);
+        content.addView(ui.text(String.format(Locale.CHINA, "按 %.1f MET、实际运动时长和%s估算",
+                WorkoutMath.met(record.type), record.weightKg != null
+                        ? String.format(Locale.CHINA, "运动时体重 %.1f kg", record.weightKg)
+                        : record.totalKcal >= 0 ? "默认 70 kg" : "当前体重"), 11, ui.t.inkSubtle, false));
         ui.gap(content, 12);
 
         // Workout Heart Rate Chart with 5-zone color background bands
@@ -423,17 +446,21 @@ final class WorkoutDialog {
         DateTimeFormatter fmt = DateTimeFormatter.ofPattern("HH:mm");
         String sTime = Instant.ofEpochMilli(record.start).atZone(ZoneId.systemDefault()).format(fmt);
         String eTime = Instant.ofEpochMilli(record.end).atZone(ZoneId.systemDefault()).format(fmt);
-        final String defSub = sTime + " – " + eTime + " · " + heartSamples.size() + " 条样本";
+        List<Sample> displayHeartSamples = WorkoutHeartRate.forDisplay(heartSamples, record.start, record.end);
+        final String defSub = sTime + " – " + eTime + " · " + heart.count + " 个有效样本 · 已平滑显示";
         final TextView hrSub = ui.text(defSub, 12, ui.t.inkMuted, false);
         heartCard.addView(hrSub);
         ui.gap(heartCard, 10);
 
         List<HealthChartView.Bucket> buckets = new ArrayList<>();
         long span = Math.max(1L, record.end - record.start);
-        for (Sample s : heartSamples) {
+        long previousHeartAt = Long.MIN_VALUE;
+        for (Sample s : displayHeartSamples) {
             float x = (s.startMillis - record.start) / (float) span;
             String tl = Instant.ofEpochMilli(s.startMillis).atZone(ZoneId.systemDefault()).format(fmt);
-            buckets.add(new HealthChartView.Bucket(x, s.value, tl, Math.round(s.value) + " bpm"));
+            boolean gap = previousHeartAt != Long.MIN_VALUE && s.startMillis - previousHeartAt > 30_000;
+            buckets.add(new HealthChartView.Bucket(x, s.value, tl, Math.round(s.value) + " bpm", gap));
+            previousHeartAt = s.startMillis;
         }
         String midTime = Instant.ofEpochMilli(record.start + span / 2).atZone(ZoneId.systemDefault()).format(fmt);
         HealthChartView chart = new HealthChartView(ui.ctx, ui.t, HealthChartView.Mode.WORKOUT_ZONES,
@@ -446,6 +473,9 @@ final class WorkoutDialog {
                 });
         heartCard.addView(chart, new LinearLayout.LayoutParams(-1, ui.dp(210)));
         content.addView(heartCard);
+        ui.gap(content, 6);
+        content.addView(ui.text("统计使用有效原始样本；曲线用 3 点中位数 + 短时平滑展示。手表与戒指算法不同，曲线不会完全一致。",
+                11, ui.t.inkSubtle, false));
         ui.gap(content, 12);
 
         showZones(heart);
@@ -464,7 +494,7 @@ final class WorkoutDialog {
         ui.gap(card, 12);
 
         int[] zCols = {ui.t.cyan, ui.t.green, ui.t.orange, ui.t.red, ui.t.purple};
-        int totalSamples = summary == null ? 0 : Math.max(1, summary.count);
+        double totalSeconds = summary == null ? 0 : Math.max(1, summary.sampledSeconds);
 
         for (int i = 0; i < WorkoutMath.ZONE_NAMES.length; i++) {
             LinearLayout row = ui.row();
@@ -476,7 +506,7 @@ final class WorkoutDialog {
                     : Math.round(max * WorkoutMath.ZONE_LOW[i] / 100.0) + "–"
                     + Math.round(max * WorkoutMath.ZONE_HIGH[i] / 100.0) + " bpm");
             if (summary != null && summary.count > 0) {
-                int pct = Math.round(summary.zones[i] * 100f / totalSamples);
+                int pct = (int) Math.round(summary.zoneSeconds[i] * 100f / totalSeconds);
                 range += " · " + pct + "%";
             }
             row.addView(ui.tnum(range, 12, ui.t.inkMuted, false));
@@ -486,7 +516,7 @@ final class WorkoutDialog {
                 ui.gap(card, 4);
                 LinearLayout track = ui.row();
                 track.setBackground(ui.shape(ui.t.bgSurface2, 999));
-                float ratio = summary.zones[i] / (float) totalSamples;
+                float ratio = (float) (summary.zoneSeconds[i] / totalSeconds);
                 View fill = new View(activity);
                 fill.setBackground(ui.shape(zCols[i], 999));
                 track.addView(fill, new LinearLayout.LayoutParams(0, ui.dp(6), Math.max(0.02f, ratio)));
@@ -515,6 +545,7 @@ final class WorkoutDialog {
             info.addView(ui.text(record.type + " · " + WorkoutMath.duration(record.duration), 15, ui.t.ink, true));
             ui.gap(info, 2);
             info.addView(ui.text(String.format(Locale.CHINA, "%,d 步 · ", record.steps)
+                    + record.activeCalories(currentWeight()) + " kcal · "
                     + Instant.ofEpochMilli(record.start).atZone(ZoneId.systemDefault())
                     .format(DateTimeFormatter.ofPattern("M月d日 HH:mm")), 12, ui.t.inkMuted, false));
             ui.flex(top, info);
@@ -524,6 +555,11 @@ final class WorkoutDialog {
             content.addView(row);
             ui.gap(content, 8);
         }
+    }
+
+    private Double currentWeight() {
+        BodyMetrics latest = body.latest();
+        return latest == null ? null : latest.weightKg;
     }
 
     private WorkoutMath.Summary heart(long start, long end) {

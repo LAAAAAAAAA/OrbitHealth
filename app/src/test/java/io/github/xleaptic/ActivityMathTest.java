@@ -61,4 +61,46 @@ public class ActivityMathTest {
                 DAY, start + 900_000, ZONE));
         assertEquals(0, ActivityMath.exerciseMillis(Collections.emptyList(), null, DAY, start, ZONE));
     }
+
+    @Test public void workoutEnergyUsesMetAndExcludesRestingEnergyForActivity() {
+        assertEquals(3.5, WorkoutMath.met("健走"), 0);
+        assertEquals(8.0, WorkoutMath.met("跑步"), 0);
+        assertEquals(6.8, WorkoutMath.met("骑行"), 0);
+        assertEquals(2.5, WorkoutMath.met("瑜伽"), 0);
+        assertEquals(5.0, WorkoutMath.met("力量训练"), 0);
+        assertEquals(4.0, WorkoutMath.met("自由运动"), 0);
+        assertEquals(43, Math.round(WorkoutMath.totalCalories("健走", 600_000, 70.0)));
+        assertEquals(31, Math.round(WorkoutMath.activeCalories("健走", 600_000, 70.0)));
+        assertEquals(0, WorkoutMath.activeCalories("跑步", -1, 70.0), 0);
+    }
+
+    @Test public void dailyCaloriesIncludeWorkoutWithoutDoubleCountingWalkSteps() {
+        long start = DAY.atTime(8, 0).atZone(ZONE).toInstant().toEpochMilli();
+        WorkoutStore.Record walk = new WorkoutStore.Record("健走", start, start + 600_000,
+                600_000, 900, 70.0);
+        assertEquals(31, walk.activeCalories(120.0)); // Saved weight snapshot wins.
+        assertEquals(43, walk.totalCalories(120.0));
+        assertEquals(269, ActivityMath.dailyActiveCalories(10_000, 170, 70.0,
+                Collections.singletonList(walk), null, DAY, start + 600_000, ZONE));
+    }
+
+    @Test public void nonStepWorkoutAndActiveWorkoutAddToDailyCalories() {
+        long start = DAY.atTime(8, 0).atZone(ZONE).toInstant().toEpochMilli();
+        WorkoutStore.Record cycling = new WorkoutStore.Record("骑行", start, start + 600_000,
+                600_000, 0, 70.0);
+        assertEquals(333, ActivityMath.dailyActiveCalories(10_000, 170, 70.0,
+                Collections.singletonList(cycling), null, DAY, start + 600_000, ZONE));
+        WorkoutStore.Active yoga = new WorkoutStore.Active("瑜伽", start, start, 0, 0, true, 70.0);
+        assertEquals(280, ActivityMath.dailyActiveCalories(10_000, 170, 70.0,
+                Collections.emptyList(), yoga, DAY, start + 600_000, ZONE));
+    }
+
+    @Test public void legacyWorkoutUsesCurrentWeightAndOtherDaysAreIgnored() {
+        long start = DAY.atTime(8, 0).atZone(ZONE).toInstant().toEpochMilli();
+        WorkoutStore.Record legacy = new WorkoutStore.Record("瑜伽", start - 86_400_000,
+                start - 86_400_000 + 600_000, 600_000, 0);
+        assertEquals(18, legacy.activeCalories(70.0));
+        assertEquals(262, ActivityMath.dailyActiveCalories(10_000, 170, 70.0,
+                Collections.singletonList(legacy), null, DAY, start, ZONE));
+    }
 }

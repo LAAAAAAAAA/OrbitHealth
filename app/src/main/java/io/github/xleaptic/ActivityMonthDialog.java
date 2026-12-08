@@ -215,8 +215,8 @@ final class ActivityMonthDialog {
                     long steps = day.steps() == null ? 0 : day.steps();
                     totalSteps += steps;
                     BodyMetrics body = bodies.forDay(date);
-                    int calories = ActivityMath.activeCalories(steps, bodies.height(),
-                            body == null ? null : body.weightKg);
+                    int calories = ActivityMath.dailyActiveCalories(steps, bodies.height(),
+                            body == null ? null : body.weightKg, records, active, date, now, zone);
                     long exercise = ActivityMath.exerciseMillis(records, active, date, now, zone) / 60_000L;
                     float p0 = ActivityMath.progress(steps, goals.steps);
                     float p1 = ActivityMath.progress(calories, goals.calories);

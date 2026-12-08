@@ -21,13 +21,20 @@ final class WorkoutStore {
     synchronized Active active() {
         long started = prefs.getLong("started", 0);
         if (started == 0) return null;
+        double weight = prefs.getFloat("weight", Float.NaN);
         return new Active(prefs.getString("type", TYPES[0]), started,
                 prefs.getLong("segment", 0), prefs.getLong("elapsed", 0),
-                prefs.getInt("steps", 0), prefs.getBoolean("running", false));
+                prefs.getInt("steps", 0), prefs.getBoolean("running", false),
+                Double.isNaN(weight) ? null : Double.valueOf(weight));
     }
-    synchronized Active start(String type, long now) {
-        prefs.edit().putString("type", type).putLong("started", now).putLong("segment", now)
-                .putLong("elapsed", 0).putInt("steps", 0).putBoolean("running", true).apply();
+    synchronized Active start(String type, long now) { return start(type, now, null); }
+    synchronized Active start(String type, long now, Double weightKg) {
+        SharedPreferences.Editor edit = prefs.edit().putString("type", type).putLong("started", now)
+                .putLong("segment", now).putLong("elapsed", 0).putInt("steps", 0)
+                .putBoolean("running", true);
+        if (WorkoutMath.usableWeight(weightKg)) edit.putFloat("weight", weightKg.floatValue());
+        else edit.remove("weight");
+        edit.apply();
         return active();
     }
     synchronized Active pause(long now) {
@@ -47,7 +54,7 @@ final class WorkoutStore {
     }
     synchronized Record finish(long now) {
         Active a = active(); if (a == null) return null;
-        Record record = new Record(a.type, a.started, now, a.elapsed(now), a.steps);
+        Record record = new Record(a.type, a.started, now, a.elapsed(now), a.steps, a.weightKg);
         ArrayList<Record> records = new ArrayList<>(records());
         if (WorkoutMath.isRecordable(record.duration)) records.add(0, record);
         saveRecords(records);
@@ -56,7 +63,7 @@ final class WorkoutStore {
     }
     private void clearActive() {
         prefs.edit().remove("started").remove("segment").remove("elapsed").remove("steps")
-                .remove("running").remove("type").apply();
+                .remove("running").remove("type").remove("weight").apply();
     }
     private void saveRecords(List<Record> records) {
         JSONArray json = new JSONArray();
@@ -64,7 +71,11 @@ final class WorkoutStore {
             Record r = records.get(i); JSONObject item = new JSONObject();
             try {
                 item.put("type", r.type); item.put("start", r.start); item.put("end", r.end);
-                item.put("duration", r.duration); item.put("steps", r.steps); json.put(item);
+                item.put("duration", r.duration); item.put("steps", r.steps);
+                if (r.weightKg != null) item.put("weight", r.weightKg);
+                if (r.totalKcal >= 0) item.put("total_calories", r.totalKcal);
+                if (r.activeKcal >= 0) item.put("active_calories", r.activeKcal);
+                json.put(item);
             } catch (JSONException ignored) { }
         }
         prefs.edit().putString("records", json.toString()).apply();
@@ -76,8 +87,11 @@ final class WorkoutStore {
             JSONArray json = new JSONArray(raw); original = json.length();
             for (int i = 0; i < json.length(); i++) {
                 JSONObject item = json.getJSONObject(i);
+                double savedWeight = item.optDouble("weight", Double.NaN);
                 Record record = new Record(item.optString("type", "自由运动"), item.optLong("start"),
-                        item.optLong("end"), item.optLong("duration"), item.optInt("steps"));
+                        item.optLong("end"), item.optLong("duration"), item.optInt("steps"),
+                        Double.isNaN(savedWeight) ? null : savedWeight,
+                        item.optInt("total_calories", -1), item.optInt("active_calories", -1));
                 if (WorkoutMath.isRecordable(record.duration)) result.add(record);
             }
         } catch (JSONException ignored) { }
@@ -87,17 +101,47 @@ final class WorkoutStore {
 
     static final class Active {
         final String type; final long started, segment, elapsed; final int steps; final boolean running;
+        final Double weightKg;
         Active(String type, long started, long segment, long elapsed, int steps, boolean running) {
+            this(type, started, segment, elapsed, steps, running, null);
+        }
+        Active(String type, long started, long segment, long elapsed, int steps, boolean running, Double weightKg) {
             this.type = type; this.started = started; this.segment = segment;
             this.elapsed = elapsed; this.steps = steps; this.running = running;
+            this.weightKg = WorkoutMath.usableWeight(weightKg) ? weightKg : null;
         }
         long elapsed(long now) { return elapsed + (running ? Math.max(0, now - segment) : 0); }
+        int activeCalories(Double fallbackWeight, long now) {
+            return (int) Math.round(WorkoutMath.activeCalories(type, elapsed(now),
+                    weightKg == null ? fallbackWeight : weightKg));
+        }
     }
     static final class Record {
         final String type; final long start, end, duration; final int steps;
+        final Double weightKg;
+        final int totalKcal, activeKcal;
         Record(String type, long start, long end, long duration, int steps) {
+            this(type, start, end, duration, steps, null, -1, -1);
+        }
+        Record(String type, long start, long end, long duration, int steps, Double weightKg) {
+            this(type, start, end, duration, steps, weightKg,
+                    (int) Math.round(WorkoutMath.totalCalories(type, duration, weightKg)),
+                    (int) Math.round(WorkoutMath.activeCalories(type, duration, weightKg)));
+        }
+        Record(String type, long start, long end, long duration, int steps, Double weightKg,
+               int totalKcal, int activeKcal) {
             this.type = type; this.start = start; this.end = end;
             this.duration = duration; this.steps = steps;
+            this.weightKg = WorkoutMath.usableWeight(weightKg) ? weightKg : null;
+            this.totalKcal = totalKcal; this.activeKcal = activeKcal;
+        }
+        int totalCalories(Double fallbackWeight) {
+            return totalKcal >= 0 ? totalKcal : (int) Math.round(WorkoutMath.totalCalories(type, duration,
+                    weightKg == null ? fallbackWeight : weightKg));
+        }
+        int activeCalories(Double fallbackWeight) {
+            return activeKcal >= 0 ? activeKcal : (int) Math.round(WorkoutMath.activeCalories(type, duration,
+                    weightKg == null ? fallbackWeight : weightKg));
         }
     }
 }

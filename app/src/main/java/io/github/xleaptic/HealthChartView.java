@@ -44,13 +44,23 @@ final class HealthChartView extends View {
         final double value;         // primary value (mean, total, stage 2..5, or reading)
         final String timeLabel;     // e.g. "14:00–15:00" or "12月5日"
         final String valueLabel;    // formatted display readout for scrub header
+        final boolean breakBefore;  // workout discontinuity: never interpolate across a data gap
 
         Bucket(float xNorm, double value, String timeLabel, String valueLabel) {
-            this(xNorm, xNorm, value, value, value, timeLabel, valueLabel);
+            this(xNorm, xNorm, value, value, value, timeLabel, valueLabel, false);
+        }
+
+        Bucket(float xNorm, double value, String timeLabel, String valueLabel, boolean breakBefore) {
+            this(xNorm, xNorm, value, value, value, timeLabel, valueLabel, breakBefore);
         }
 
         Bucket(float xNorm, float xEndNorm, double min, double max, double value,
                String timeLabel, String valueLabel) {
+            this(xNorm, xEndNorm, min, max, value, timeLabel, valueLabel, false);
+        }
+
+        private Bucket(float xNorm, float xEndNorm, double min, double max, double value,
+                       String timeLabel, String valueLabel, boolean breakBefore) {
             this.xNorm = xNorm;
             this.xEndNorm = xEndNorm;
             this.min = min;
@@ -58,6 +68,7 @@ final class HealthChartView extends View {
             this.value = value;
             this.timeLabel = timeLabel;
             this.valueLabel = valueLabel;
+            this.breakBefore = breakBefore;
         }
     }
 
@@ -356,28 +367,31 @@ final class HealthChartView extends View {
             return;
         }
         path.reset();
+        boolean hasBreaks = false;
+        for (Bucket bucket : buckets) if (bucket.breakBefore) { hasBreaks = true; break; }
         float prevX = 0, prevY = 0;
         for (int i = 0; i < buckets.size(); i++) {
             float x = mapX(buckets.get(i).xNorm);
             float y = mapY(buckets.get(i).value);
-            if (i == 0) path.moveTo(x, y);
+            if (i == 0 || (mode == Mode.WORKOUT_ZONES && buckets.get(i).breakBefore)) path.moveTo(x, y);
             else {
                 float cx = (prevX + x) / 2f;
                 path.cubicTo(cx, prevY, cx, y, x, y);
             }
             prevX = x; prevY = y;
         }
-        Path fill = new Path(path);
-        fill.lineTo(prevX, top + plotH);
-        fill.lineTo(mapX(buckets.get(0).xNorm), top + plotH);
-        fill.close();
-
-        paint.setStyle(Paint.Style.FILL);
-        paint.setShader(new LinearGradient(0, top, 0, top + plotH,
-                ThemeTokens.withAlpha(accent, t.dark ? 88 : 58),
-                ThemeTokens.withAlpha(accent, 0), Shader.TileMode.CLAMP));
-        c.drawPath(fill, paint);
-        paint.setShader(null);
+        if (!hasBreaks) {
+            Path fill = new Path(path);
+            fill.lineTo(prevX, top + plotH);
+            fill.lineTo(mapX(buckets.get(0).xNorm), top + plotH);
+            fill.close();
+            paint.setStyle(Paint.Style.FILL);
+            paint.setShader(new LinearGradient(0, top, 0, top + plotH,
+                    ThemeTokens.withAlpha(accent, t.dark ? 88 : 58),
+                    ThemeTokens.withAlpha(accent, 0), Shader.TileMode.CLAMP));
+            c.drawPath(fill, paint);
+            paint.setShader(null);
+        }
 
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(dp(2.6f));

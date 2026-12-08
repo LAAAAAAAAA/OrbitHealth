@@ -132,7 +132,8 @@ final class GestureActions {
             return false;
         }
         RingSession session = RingSession.get(context);
-        new WorkoutStore(context).start("健走", System.currentTimeMillis());
+        BodyMetrics latest = new BodyStore(context).latest();
+        new WorkoutStore(context).start("健走", System.currentTimeMillis(), latest == null ? null : latest.weightKg);
         WorkoutTracker.get(context).restore();
         session.startWorkout();
         if (foreground instanceof MainActivity) ((MainActivity) foreground).onWorkoutGestureStarted();

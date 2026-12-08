@@ -302,6 +302,7 @@ final class RingSession implements RingClient.Listener {
     }
 
     @Override public void onRealTimeHeartRate(int bpm) {
+        if (!WorkoutHeartRate.isValid(bpm)) return;
         if (ui != null) ui.onRealTimeHeartRate(bpm);
         long now = System.currentTimeMillis();
         if (now - lastHeartSaved < 5000 || address.isEmpty()) return;

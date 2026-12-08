@@ -34,9 +34,13 @@ final class ActivityRingsPanel {
         long steps = day.steps() == null ? 0 : day.steps();
         BodyMetrics body = currentBody.get();
         Double weight = body == null ? null : body.weightKg;
-        int calories = ActivityMath.activeCalories(steps, bodies.height(), weight);
-        long exerciseMillis = ActivityMath.exerciseMillis(workouts.records(), workouts.active(), day.date,
-                System.currentTimeMillis(), ZoneId.systemDefault());
+        java.util.List<WorkoutStore.Record> records = workouts.records();
+        WorkoutStore.Active active = workouts.active();
+        long now = System.currentTimeMillis();
+        ZoneId zone = ZoneId.systemDefault();
+        int calories = ActivityMath.dailyActiveCalories(steps, bodies.height(), weight,
+                records, active, day.date, now, zone);
+        long exerciseMillis = ActivityMath.exerciseMillis(records, active, day.date, now, zone);
         long exerciseMinutes = exerciseMillis / 60_000L;
 
         long[] values = {steps, calories, exerciseMinutes};
@@ -150,7 +154,7 @@ final class ActivityRingsPanel {
                 }
             }));
             ui.gap(content, 10);
-            content.addView(ui.text("活动热量根据步数、身高与最近体重估算；锻炼时长来自已保存的运动记录和当前运动计时。",
+            content.addView(ui.text("活动热量按步数与运动 MET 估算，健走/跑步会校正重复步数；不含静息代谢。",
                     12, ui.t.inkSubtle, false));
         });
     }
