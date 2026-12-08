@@ -86,8 +86,8 @@ public final class PrivacyActivity extends Activity {
         body.addView(sectionCard(ui, "Android Keystore 硬件加密",
                 "你在 AI 助手中配置的 API Key 全部通过 Android Keystore 加密存储在本机，可随时在「AI 助手 → 模型设置」中修改或删除。"));
         ui.gap(body, 10);
-        body.addView(sectionCard(ui, "局域网 NAS 软件更新",
-                "软件更新默认连接你局域网内的 Paperfly NAS 更新中心，下载后执行严格 SHA-256 哈希与应用签名证书校验，仅通过只读 FileProvider 移交系统安装器。"));
+        body.addView(sectionCard(ui, "软件更新与下载安全",
+                "软件更新默认读取公开的 GitHub Releases，也可切换至局域网 Paperfly NAS。更新无需 GitHub Token；下载后执行 SHA-256、包名、版本号与应用签名证书校验，仅通过只读 FileProvider 移交系统安装器。"));
         ui.gap(body, 10);
         body.addView(sectionCard(ui, "免责与开源说明",
                 "本应用用于日常个人健康数据整理与趋势参考，不构成医疗诊断或治疗建议。蓝牙协议与同步基础源于 Apache-2.0 许可的 xLeaptic 项目。"));

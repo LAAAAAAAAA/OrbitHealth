@@ -16,6 +16,8 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 import io.github.xleaptic.update.UpdateApkProvider;
+import io.github.xleaptic.update.GitHubUpdateClient;
+import io.github.xleaptic.update.UpdateChannelClient;
 import io.github.xleaptic.update.UpdateClient;
 import io.github.xleaptic.update.UpdateRelease;
 import java.io.File;
@@ -47,7 +49,7 @@ final class UpdatePanel {
     private long downloadedBytes, totalBytes;
     private String statusText = "";
     private String errorText = "";
-    private UpdateClient activeClient;
+    private UpdateChannelClient activeClient;
     private Dialog sheet;
     private LinearLayout sheetBody;
 
@@ -68,11 +70,11 @@ final class UpdatePanel {
         if (last > 0) {
             return cur + " · 上次检查 " + Instant.ofEpochMilli(last).atZone(ZoneId.systemDefault()).format(STAMP);
         }
-        return cur + " · NAS 更新中心";
+        return cur + (UpdateClient.isGitHub(activity) ? " · GitHub Releases" : " · NAS 更新中心");
     }
 
     private boolean needsLocalNetworkPermission() {
-        if (Build.VERSION.SDK_INT < 37) return false;
+        if (UpdateClient.isGitHub(activity) || Build.VERSION.SDK_INT < 37) return false;
         try {
             java.net.URI origin = UpdateRelease.normalizeOrigin(UpdateClient.serverOrigin(activity));
             if (!UpdateClient.isLocalNetworkHost(origin.getHost())) return false;
@@ -99,7 +101,7 @@ final class UpdatePanel {
         if (checking || downloading || needsLocalNetworkPermission()) return;
         checking = true;
         network.execute(() -> {
-            try (UpdateClient client = new UpdateClient(activity)) {
+            try (UpdateChannelClient client = newClient()) {
                 UpdateRelease found = client.check();
                 activity.runOnUiThread(() -> {
                     checking = false;
@@ -118,7 +120,8 @@ final class UpdatePanel {
     void open() {
         editingOrigin = false;
         sheet = GlassDetailDialog.showBottomSheet(ui, "软件更新",
-                "Paperfly NAS 更新中心 · " + UpdateRelease.APP_ID, content -> {
+                UpdateClient.isGitHub(activity) ? "GitHub Releases · 公网更新"
+                        : "Paperfly NAS 更新中心 · " + UpdateRelease.APP_ID, content -> {
                     sheetBody = content;
                     renderSheet();
                 });
@@ -137,7 +140,7 @@ final class UpdatePanel {
     }
 
     private void cancelActive() {
-        UpdateClient c = activeClient;
+        UpdateChannelClient c = activeClient;
         if (c != null) c.close();
     }
 
@@ -206,14 +209,16 @@ final class UpdatePanel {
             hero.addView(new FitnessIconView(activity, FitnessIconView.Kind.SYNC,
                     checking ? ui.t.blue : errorText.isEmpty() ? ui.t.green : ui.t.orange), ui.dp(50), ui.dp(50));
             ui.gap(hero, 10);
-            String title = checking ? "正在连接 NAS 更新中心…"
+            String title = checking ? (UpdateClient.isGitHub(activity)
+                    ? "正在连接 GitHub Releases…" : "正在连接 NAS 更新中心…")
                     : !errorText.isEmpty() ? "检查更新失败"
                     : statusText.isEmpty() ? "当前版本 " + curVer : statusText;
             TextView tv = ui.display(title, 18, ui.t.ink);
             tv.setGravity(Gravity.CENTER);
             hero.addView(tv);
             ui.gap(hero, 4);
-            String sub = checking ? UpdateClient.serverOrigin(activity)
+            String sub = checking ? (UpdateClient.isGitHub(activity)
+                    ? GitHubUpdateClient.RELEASES_URL : UpdateClient.serverOrigin(activity))
                     : !errorText.isEmpty() ? errorText
                     : "星环健康 " + curVer + " · 已是最新可用版本";
             TextView stv = ui.text(sub, 12, !errorText.isEmpty() ? ui.t.orange : ui.t.inkMuted, false);
@@ -248,56 +253,77 @@ final class UpdatePanel {
             p.addView(checkBtn);
         }
 
-        // 3) NAS Update Server Origin Settings Card
-        ui.gap(p, 12);
-        LinearLayout serverCard = ui.card();
+        // 3) Public GitHub Releases by default, with the private NAS channel retained.
+        LinearLayout sourceCard = ui.card();
         LinearLayout sHead = ui.row();
-        sHead.addView(ui.text("NAS 更新源地址", 13, ui.t.ink, true));
+        sHead.addView(ui.text("更新来源", 13, ui.t.ink, true));
         ui.flex(sHead, new View(activity));
-        TextView editToggle = ui.text(editingOrigin ? "收起" : "修改", 12, ui.t.blue, true);
-        editToggle.setOnClickListener(v -> {
-            ui.hapticTick(v);
-            editingOrigin = !editingOrigin;
-            rebuildSheet();
-        });
-        sHead.addView(editToggle);
-        serverCard.addView(sHead);
-        ui.gap(serverCard, 4);
-        serverCard.addView(ui.tnum(UpdateClient.serverOrigin(activity)
-                + "  ·  appId: " + UpdateRelease.APP_ID, 11, ui.t.inkMuted, false));
+        sHead.addView(ui.pill(UpdateClient.isGitHub(activity) ? "公网" : "局域网",
+                UpdateClient.isGitHub(activity) ? ui.t.green : ui.t.blue));
+        sourceCard.addView(sHead);
+        ui.gap(sourceCard, 10);
+        LinearLayout sourceButtons = ui.row();
+        Button github = UpdateClient.isGitHub(activity)
+                ? ui.accentButton("GitHub Releases", ui.t.blue, 0xffffffff, () -> { })
+                : ui.button("GitHub Releases", false, () -> selectSource(UpdateClient.SOURCE_GITHUB));
+        Button nas = !UpdateClient.isGitHub(activity)
+                ? ui.accentButton("NAS 备用", ui.t.blue, 0xffffffff, () -> { })
+                : ui.button("NAS 备用", false, () -> selectSource(UpdateClient.SOURCE_NAS));
+        ui.flex(sourceButtons, github); ui.gap(sourceButtons, 8); ui.flex(sourceButtons, nas);
+        sourceCard.addView(sourceButtons);
+        ui.gap(sourceCard, 8);
+        sourceCard.addView(ui.text(UpdateClient.isGitHub(activity)
+                ? GitHubUpdateClient.RELEASES_URL + "\n公开 Release，无需 Token"
+                : UpdateClient.serverOrigin(activity) + "  ·  appId: " + UpdateRelease.APP_ID,
+                11, ui.t.inkMuted, false));
 
-        if (editingOrigin) {
-            ui.gap(serverCard, 10);
+        if (!UpdateClient.isGitHub(activity)) {
+            TextView editToggle = ui.text(editingOrigin ? "收起" : "修改 NAS 地址", 12, ui.t.blue, true);
+            editToggle.setOnClickListener(v -> {
+                ui.hapticTick(v); editingOrigin = !editingOrigin; rebuildSheet();
+            });
+            sourceCard.addView(editToggle);
+        }
+        if (!UpdateClient.isGitHub(activity) && editingOrigin) {
+            ui.gap(sourceCard, 10);
             EditText input = ui.input(UpdateRelease.DEFAULT_ORIGIN, false);
             input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
             input.setText(UpdateClient.serverOrigin(activity));
-            serverCard.addView(input);
-            ui.gap(serverCard, 8);
+            sourceCard.addView(input);
+            ui.gap(sourceCard, 8);
             LinearLayout row = ui.row();
             ui.flex(row, ui.button("恢复默认", false, () -> {
                 UpdateClient.setServerOrigin(activity, UpdateRelease.DEFAULT_ORIGIN);
-                editingOrigin = false;
-                available = null;
-                errorText = "";
-                rebuildSheet();
+                editingOrigin = false; available = null; errorText = ""; rebuildSheet();
                 Toast.makeText(activity, "已恢复默认 NAS 地址", Toast.LENGTH_SHORT).show();
             }));
             ui.gap(row, 8);
             ui.flex(row, ui.accentButton("保存地址", ui.t.blue, 0xffffffff, () -> {
                 try {
                     UpdateClient.setServerOrigin(activity, input.getText().toString());
-                    editingOrigin = false;
-                    available = null;
-                    errorText = "";
-                    rebuildSheet();
-                    checkNow();
+                    editingOrigin = false; available = null; errorText = ""; rebuildSheet(); checkNow();
                 } catch (Exception e) {
                     Toast.makeText(activity, e.getMessage(), Toast.LENGTH_SHORT).show();
                 }
             }));
-            serverCard.addView(row);
+            sourceCard.addView(row);
         }
-        p.addView(serverCard);
+        p.addView(sourceCard);
+    }
+
+    private UpdateChannelClient newClient() {
+        return UpdateClient.isGitHub(activity) ? new GitHubUpdateClient(activity) : new UpdateClient(activity);
+    }
+
+    private void selectSource(String source) {
+        if (source.equals(UpdateClient.source(activity))) return;
+        cancelActive();
+        UpdateClient.setSource(activity, source);
+        available = null; readyToInstall = false; editingOrigin = false;
+        errorText = ""; statusText = ""; downloadedBytes = 0; totalBytes = 0;
+        onBadgeChanged.run();
+        rebuildSheet();
+        checkNow();
     }
 
     private void checkNow() {
@@ -312,7 +338,7 @@ final class UpdatePanel {
         errorText = "";
         statusText = "";
         rebuildSheet();
-        final UpdateClient client = new UpdateClient(activity);
+        final UpdateChannelClient client = newClient();
         activeClient = client;
         network.execute(() -> {
             try {
@@ -354,7 +380,7 @@ final class UpdatePanel {
         totalBytes = release.size;
         rebuildSheet();
 
-        final UpdateClient client = new UpdateClient(activity);
+        final UpdateChannelClient client = newClient();
         activeClient = client;
         network.execute(() -> {
             try {
@@ -413,15 +439,19 @@ final class UpdatePanel {
         return String.format(Locale.ROOT, "%.2f MB", bytes / (1024.0 * 1024.0));
     }
 
-    private static String friendlyError(Exception e) {
+    private String friendlyError(Exception e) {
         String msg = e.getMessage();
-        if (msg == null || msg.trim().isEmpty()) return "无法连接 NAS 更新中心，请确认手机与 NAS 在同一局域网";
+        boolean github = UpdateClient.isGitHub(activity);
+        if (msg == null || msg.trim().isEmpty()) return github
+                ? "无法连接 GitHub Releases，请检查网络后重试"
+                : "无法连接 NAS 更新中心，请确认手机与 NAS 在同一局域网";
         if (msg.contains("CLEARTEXT")) return "当前地址不允许明文 HTTP，请使用默认 NAS 地址或 HTTPS 域名";
         if (msg.contains("EPERM") || msg.contains("Permission denied")) {
             return "系统拦截了局域网访问，请在系统应用权限中开启「本地网络」后重试";
         }
         if (msg.contains("failed to connect") || msg.contains("EHOSTUNREACH") || msg.contains("timeout")) {
-            return "无法连接 NAS 更新中心（请确认连接同一局域网且服务已启动）";
+            return github ? "无法连接 GitHub Releases，请检查网络或稍后重试"
+                    : "无法连接 NAS 更新中心（请确认连接同一局域网且服务已启动）";
         }
         return msg;
     }

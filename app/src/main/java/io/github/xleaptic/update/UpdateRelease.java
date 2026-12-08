@@ -90,6 +90,23 @@ public final class UpdateRelease {
         return new UpdateRelease(code, version, notes, mandatory, publishedAt, name, url, size, sha256);
     }
 
+    /** Creates a validated release hosted as a public GitHub Release asset. */
+    public static UpdateRelease github(long code, String version, String notes, String publishedAt,
+                                       String fileName, URI url, long size, String sha256,
+                                       long currentVersionCode) {
+        require(code > currentVersionCode && code <= Integer.MAX_VALUE, "GitHub 更新版本必须高于当前版本");
+        require(version != null && !version.trim().isEmpty() && version.length() <= 64, "GitHub 更新版本名称无效");
+        require(url != null && "https".equalsIgnoreCase(url.getScheme())
+                && "github.com".equalsIgnoreCase(url.getHost()) && url.getUserInfo() == null,
+                "更新包必须来自 GitHub HTTPS 地址");
+        require(size > 0 && size <= MAX_APK_BYTES, "更新包大小无效");
+        require(sha256 != null && sha256.matches("(?i)[0-9a-f]{64}"), "更新包 SHA-256 无效");
+        String safeNotes = notes == null ? "" : notes.trim();
+        require(safeNotes.length() <= 16000, "更新说明过长");
+        return new UpdateRelease(code, version.trim(), safeNotes, false, publishedAt,
+                fileName, url, size, sha256.toLowerCase(Locale.ROOT));
+    }
+
     public boolean matchesArchive(String archiveVersionName, long archiveVersionCode, long installedVersionCode) {
         return archiveVersionCode > installedVersionCode
                 && archiveVersionCode == versionCode

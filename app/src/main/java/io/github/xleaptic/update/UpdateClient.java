@@ -25,7 +25,7 @@ import java.util.function.LongConsumer;
  * Checks /api/v1/apps/orbit-health/stable/latest, streams APK downloads with SHA-256 check,
  * and verifies package name, versionCode and signing certificate before installation.
  */
-public final class UpdateClient implements AutoCloseable {
+public final class UpdateClient implements UpdateChannelClient {
     private static final String PREFS = "orbit_update_prefs";
 
     private final Context context;
@@ -34,6 +34,18 @@ public final class UpdateClient implements AutoCloseable {
 
     public UpdateClient(Context context) {
         this.context = context.getApplicationContext();
+    }
+
+    public static final String SOURCE_GITHUB = "github", SOURCE_NAS = "nas";
+
+    public static String source(Context context) {
+        return prefs(context).getString("source", SOURCE_GITHUB);
+    }
+    public static boolean isGitHub(Context context) { return SOURCE_GITHUB.equals(source(context)); }
+    public static void setSource(Context context, String source) {
+        if (!SOURCE_GITHUB.equals(source) && !SOURCE_NAS.equals(source))
+            throw new IllegalArgumentException("未知更新源");
+        prefs(context).edit().putString("source", source).apply();
     }
 
     public static String serverOrigin(Context context) {
@@ -164,7 +176,7 @@ public final class UpdateClient implements AutoCloseable {
                         () -> closed || System.nanoTime() > deadline, progress);
                 out.getFD().sync();
             }
-            verifyArchive(partial, release);
+            verifyArchive(context, partial, release);
             File output = verifiedFile(context);
             if (output.exists()) output.delete();
             if (!partial.renameTo(output)) throw new IOException("无法保存已校验的更新包");
@@ -176,7 +188,7 @@ public final class UpdateClient implements AutoCloseable {
     }
 
     @SuppressWarnings("deprecation")
-    private void verifyArchive(File apk, UpdateRelease release) throws Exception {
+    static void verifyArchive(Context context, File apk, UpdateRelease release) throws Exception {
         PackageManager pm = context.getPackageManager();
         long installedCode = installedVersionCode(context);
         if (Build.VERSION.SDK_INT >= 28) {
