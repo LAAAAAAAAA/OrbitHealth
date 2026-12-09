@@ -201,6 +201,8 @@ public final class MainActivity extends Activity {
         livePill.setVisibility(View.INVISIBLE);
         launchIntro = new LaunchIntroView(this);
         outerRoot.addView(launchIntro, new FrameLayout.LayoutParams(-1, -1));
+        getWindow().setNavigationBarColor(0xff000000);
+        applyFullScreen();
         launchIntro.start(this::revealHomeAfterIntro);
     }
 
@@ -209,11 +211,16 @@ public final class MainActivity extends Activity {
         if (intro == null) return;
         outerRoot.removeView(intro);
         launchIntro = null;
+        applyThemeChrome();
+        applyFullScreen();
         root.setVisibility(View.VISIBLE);
-        dock.setVisibility(View.VISIBLE);
+        dock.setVisibility(View.INVISIBLE);
+        dock.setAlpha(0f);
         updateLiveWorkoutPill();
         if (!ValueAnimator.areAnimatorsEnabled() || root.getWidth() == 0 || root.getHeight() == 0) {
             outerRoot.setBackground(ui.canvasBackground());
+            dock.setAlpha(1f);
+            dock.setVisibility(View.VISIBLE);
             return;
         }
         int cx = root.getWidth() / 2;
@@ -225,11 +232,13 @@ public final class MainActivity extends Activity {
         reveal.setInterpolator(new DecelerateInterpolator());
         reveal.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animation) {
-                if (!closing) outerRoot.setBackground(ui.canvasBackground());
+                if (!closing) {
+                    outerRoot.setBackground(ui.canvasBackground());
+                    dock.setVisibility(View.VISIBLE);
+                    dock.animate().alpha(1f).setDuration(220).start();
+                }
             }
         });
-        dock.setAlpha(0f);
-        dock.animate().alpha(1f).setStartDelay(120).setDuration(220).start();
         reveal.start();
     }
 
@@ -442,7 +451,7 @@ public final class MainActivity extends Activity {
         headerKicker.setVisibility(!detail && headerKicker.getText().length() > 0 ? View.VISIBLE : View.GONE);
 
         buildHeaderTrailing(detail);
-        dock.setVisibility(detail ? View.GONE : View.VISIBLE);
+        dock.setVisibility(launchIntro != null ? View.INVISIBLE : detail ? View.GONE : View.VISIBLE);
         content.setPadding(ui.dp(16), ui.dp(4), ui.dp(16), ui.dp(detail ? 28 : 112));
         updateLiveWorkoutPill();
 
@@ -605,13 +614,17 @@ public final class MainActivity extends Activity {
                 controller.setSystemBarsBehavior(
                         android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
                 if (fullScreen) controller.hide(WindowInsets.Type.systemBars());
-                else controller.show(WindowInsets.Type.systemBars());
+                else {
+                    controller.show(WindowInsets.Type.statusBars());
+                    if (launchIntro != null) controller.hide(WindowInsets.Type.navigationBars());
+                    else controller.show(WindowInsets.Type.navigationBars());
+                }
             }
-        } else if (fullScreen) {
-            getWindow().getDecorView().setSystemUiVisibility(
-                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN
-                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        } else if (fullScreen || launchIntro != null) {
+            int flags = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+            if (fullScreen) flags |= View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN;
+            getWindow().getDecorView().setSystemUiVisibility(flags);
         } else {
             applyThemeChrome();
         }
@@ -1370,7 +1383,6 @@ public final class MainActivity extends Activity {
     }
     void onSyncSaved(String detail) {
         status = detail;
-        render(false);
         loadDay();
     }
     void onRealTimeHeartRate(int bpm) {

@@ -89,6 +89,13 @@ final class Dashboard {
         }
     }
 
+    /** Explicit widths avoid MATCH_PARENT measurement ambiguities inside HorizontalScrollView. */
+    static int highlightCardWidthPx(int screenWidthPx, int horizontalInsetPx, int highlightCount) {
+        int available = Math.max(1, screenWidthPx - Math.max(0, horizontalInsetPx));
+        if (highlightCount <= 1) return available;
+        return Math.min(available, Math.round(screenWidthPx * 0.78f));
+    }
+
     void show(LinearLayout p, DayLog day) {
         p.setClipChildren(false);
         p.setClipToPadding(false);
@@ -176,8 +183,11 @@ final class Dashboard {
         HorizontalScrollView hsv = new HorizontalScrollView(ui.ctx);
         hsv.setHorizontalScrollBarEnabled(false);
         hsv.setClipToPadding(false);
+        hsv.setClipChildren(false);
+        hsv.setFillViewport(false);
         LinearLayout row = ui.row();
-        int cardW = Math.round(ui.ctx.getResources().getDisplayMetrics().widthPixels * 0.78f);
+        int screenW = ui.ctx.getResources().getDisplayMetrics().widthPixels;
+        int cardW = highlightCardWidthPx(screenW, ui.dp(32), highlights.size());
         for (int i = 0; i < highlights.size(); i++) {
             final InsightsEngine.Highlight hl = highlights.get(i);
             LinearLayout card = ui.card();
@@ -217,12 +227,11 @@ final class Dashboard {
                 if (hl.metricIndex >= 0) openMetricDetail(card, hl.metricIndex);
                 else openBody.run();
             });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    highlights.size() == 1 ? -1 : cardW, -2);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(cardW, -2);
             if (i + 1 < highlights.size()) lp.rightMargin = ui.dp(10);
             row.addView(card, lp);
         }
-        hsv.addView(row);
+        hsv.addView(row, new HorizontalScrollView.LayoutParams(-2, -2));
         p.addView(hsv, new LinearLayout.LayoutParams(-1, -2));
     }
 

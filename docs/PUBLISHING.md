@@ -53,20 +53,20 @@ git push -u origin main
 
 Orbit Health 默认读取公开仓库 `LAAAAAAAAA/OrbitHealth` 的最新正式 Release，不需要在 App 中配置 GitHub Token。Draft、Pre-release 和旧版本不会作为稳定更新提供。
 
-每个 Release 必须上传两个同名资源，以 `2.0.5 (7)` 为例：
+每个 Release 必须上传两个同名资源，以 `2.0.6 (8)` 为例：
 
 ```text
-OrbitHealth-2.0.5-7.apk
-OrbitHealth-2.0.5-7.apk.sha256
+OrbitHealth-2.0.6-8.apk
+OrbitHealth-2.0.6-8.apk.sha256
 ```
 
-文件名中的 `2.0.5` 和 `7` 必须与 APK 内部的 `versionName`、`versionCode` 完全一致，并且 `versionCode` 必须高于用户当前版本。生成校验文件：
+文件名中的 `2.0.6` 和 `8` 必须与 APK 内部的 `versionName`、`versionCode` 完全一致，并且 `versionCode` 必须高于用户当前版本。生成校验文件：
 
 ```bash
-shasum -a 256 OrbitHealth-2.0.5-7.apk > OrbitHealth-2.0.5-7.apk.sha256
+shasum -a 256 OrbitHealth-2.0.6-8.apk > OrbitHealth-2.0.6-8.apk.sha256
 ```
 
-创建 Tag `v2.0.5`，发布正式 Release 并上传上述两个文件。Release 正文会显示为 App 内的更新说明。不要只上传 `app-debug.apk` 或省略 `.sha256`，更新客户端会拒绝不完整的发布。
+创建 Tag `v2.0.6`，发布正式 Release 并上传上述两个文件。Release 正文会显示为 App 内的更新说明。不要只上传 `app-debug.apk` 或省略 `.sha256`，更新客户端会拒绝不完整的发布。
 
 下载后 App 仍会核对包名 `app.orbithealth`、APK 内部版本、SHA-256 和签名证书。所有更新必须使用与用户现有安装兼容的签名；签名不匹配时不要卸载旧版，否则会丢失本地健康数据。
 

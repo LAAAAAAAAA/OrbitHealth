@@ -5,7 +5,7 @@
 **让戒指、体脂秤和运动记录，在同一个清晰、私密的健康空间里协同工作。**
 
 [![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)](https://developer.android.com/)
-[![Version](https://img.shields.io/badge/version-2.0.5-5BE9DD)](https://github.com/LAAAAAAAAA/OrbitHealth/releases)
+[![Version](https://img.shields.io/badge/version-2.0.6-5BE9DD)](https://github.com/LAAAAAAAAA/OrbitHealth/releases)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 **[下载最新版](https://github.com/LAAAAAAAAA/OrbitHealth/releases/latest) · [快速开始](#快速使用) · [隐私说明](PRIVACY.md)**
